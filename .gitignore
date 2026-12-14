@@ -1,0 +1,31 @@
+# Python / test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+
+# OS / IDE metadata
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Release & packaging artifacts
+dist/
+build/
+*.zip
+
+# Local IR DB converter workspace caches & generated archives
+tools/ir_db_converter/sources/
+tools/ir_db_converter/result/
+tools/ir_db_converter/out/
+
+#dev variant & local promotion helper
+dev/
+scripts/promote_dev_to_live.py

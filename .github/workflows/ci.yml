@@ -1,0 +1,27 @@
+name: CI Tests & HACS Repo Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate repository structure & HACS/Hassfest metadata
+        run: python scripts/validate_repo.py
+
+      - name: Run LIVE integration unit tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run IR DB Converter unit tests
+        run: python -m unittest tools/ir_db_converter/test_ir_db_converter.py -v

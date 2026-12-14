@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Hina Companion",
+        "description": "Enable Hina Companion WebSocket & HTTP APIs for cloud sync, family auth, push notifications, and IR/RF control on this Home Assistant instance."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured. Only a single instance of Hina Companion is allowed."
+    }
+  }
+}

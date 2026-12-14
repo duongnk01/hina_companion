@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Hina Companion",
+        "description": "Kích hoạt API WebSocket & HTTP của Hina Companion để đồng bộ đám mây, xác thực gia đình, thông báo đẩy và điều khiển IR/RF trên Home Assistant."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Đã được cấu hình. Chỉ cho phép một phiên bản Hina Companion duy nhất trên mỗi Home Assistant."
+    }
+  }
+}
