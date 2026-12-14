@@ -1,1 +1,1 @@
-"""Core module for Sora Home integration."""
+"""Core module for Hina Companion integration."""

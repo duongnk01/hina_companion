@@ -1,4 +1,4 @@
-"""Home Assistant service registration for Sora Home push notifications."""
+"""Home Assistant service registration for Hina Companion push notifications."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ SEND_PUSH_SCHEMA = vol.Schema(
         vol.Optional("entity_id", default=""): str,
         vol.Optional("device_id"): str,
         vol.Optional("ha_user_id"): str,
+        vol.Optional("family_account_id"): str,
         vol.Optional("sora_account_id"): str,
     }
 )
@@ -62,7 +63,7 @@ def async_register_push_service(hass: HomeAssistant, engine: PushAlertEngine) ->
             entity_id=str(data.get("entity_id") or ""),
             target_device_id=data.get("device_id"),
             ha_user_id=data.get("ha_user_id"),
-            sora_account_id=data.get("sora_account_id"),
+            sora_account_id=data.get("family_account_id") or data.get("sora_account_id"),
             priority=priority,
             target=data.get("target"),
             scope=data.get("scope", "auto"),

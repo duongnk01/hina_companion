@@ -36,6 +36,8 @@ from custom_components.hina_companion.push.fcm_client import (  # noqa: E402
     FCM_SCOPE,
     FcmHttpV1Client,
     FcmSendResult,
+    build_apns_fallback_alert,
+    build_fcm_v1_payload,
     build_google_jwt_assertion,
 )
 from custom_components.hina_companion.push.models import FcmServiceAccountConfig  # noqa: E402
@@ -117,6 +119,10 @@ class _FakeFcmClient(FcmHttpV1Client):
         data: dict[str, Any],
         high_priority: bool = True,
         ttl_seconds: int = 300,
+        platform: str = "android",
+        locale: str = "vi",
+        apns_title: str | None = None,
+        apns_body: str | None = None,
     ) -> FcmSendResult:
         self.sent_messages.append(
             {
@@ -124,6 +130,8 @@ class _FakeFcmClient(FcmHttpV1Client):
                 "token": fcm_token,
                 "data": dict(data),
                 "high_priority": high_priority,
+                "platform": platform,
+                "locale": locale,
             }
         )
         return self.next_result
@@ -2400,6 +2408,278 @@ class HinaCompanionPushTests(unittest.TestCase):
             self.assertEqual(self.fcm.sent_messages[0]["data"]["error_code"], "printer_3d_ams_humidity")
             self.assertEqual(self.fcm.sent_messages[0]["data"]["error_detail"], "high_humidity")
             self.assertEqual(self.fcm.sent_messages[0]["data"]["room_name"], "Office")
+
+        asyncio.run(_run())
+
+    def test_white_label_override_labels_and_family_push_aliases(self) -> None:
+        """PushAlertEngine matches white-label <ns>_type_* labels, and push WS/service accept family_* keys."""
+        async def _run() -> None:
+            await self.store.async_set_config(
+                FcmServiceAccountConfig(
+                    project_id="hina-test",
+                    client_email="fcm@hina-test.iam.gserviceaccount.com",
+                    private_key="dummy-key",
+                )
+            )
+            auth_mgr = SoraAuthStoreManager(self.hass)
+            await auth_mgr.async_load()
+            self.hass.data.setdefault(DOMAIN, {})["auth_manager"] = auth_mgr
+            acc = await auth_mgr.async_create_account(
+                username="wl_user",
+                display_name="WhiteLabel User",
+                password="secret123",
+                enabled=True,
+                permissions=SoraPermissions(all_rooms=True, modify_devices=True),
+            )
+            acc_id = acc["account_id"]
+            login_res = await auth_mgr.async_login("wl_user", "secret123", "Flutter Phone")
+            fam_token = login_res["family_token"]
+
+            reg_res = await dispatch_ws(
+                self.hass,
+                {
+                    "id": 1,
+                    "type": WS_TYPE_PUSH_REGISTER,
+                    "device_id": "ios_dev_wl",
+                    "platform": "ios",
+                    "fcm_token": "tok_ios_wl",
+                    "family_token": fam_token,
+                },
+            )
+            self.assertTrue(reg_res["success"])
+
+            list_res = await dispatch_ws(
+                self.hass,
+                {"id": 2, "type": f"{DOMAIN}/push/admin/devices_list"},
+            )
+            self.assertTrue(list_res["success"])
+            dev_summary = next(d for d in list_res["result"]["devices"] if d["device_id"] == "ios_dev_wl")
+            self.assertEqual(dev_summary["family_account_id"], acc_id)
+            self.assertEqual(dev_summary["sora_account_id"], acc_id)
+
+            thresh_set = await dispatch_ws(
+                self.hass,
+                {
+                    "id": 3,
+                    "type": WS_TYPE_PUSH_THRESHOLDS_SET,
+                    "family_token": fam_token,
+                    "thresholds": {"temp_humidity": {"dev_t1": {"temp_alert_enabled": True, "temp_max": 35}}},
+                },
+            )
+            self.assertTrue(thresh_set["success"])
+            thresh_get = await dispatch_ws(
+                self.hass,
+                {"id": 4, "type": WS_TYPE_PUSH_THRESHOLDS_GET, "family_token": fam_token},
+            )
+            self.assertTrue(thresh_get["success"])
+            self.assertIn("dev_t1", thresh_get["result"]["temp_humidity"])
+
+            prefs_set = await dispatch_ws(
+                self.hass,
+                {
+                    "id": 5,
+                    "type": WS_TYPE_PUSH_USER_PREFS_SET,
+                    "family_token": fam_token,
+                    "cooldown_seconds": 60,
+                },
+            )
+            self.assertTrue(prefs_set["success"])
+            prefs_get = await dispatch_ws(
+                self.hass,
+                {"id": 6, "type": WS_TYPE_PUSH_USER_PREFS_GET, "family_token": fam_token},
+            )
+            self.assertTrue(prefs_get["success"])
+            self.assertEqual(prefs_get["result"]["cooldown_seconds"], 60)
+
+            # Service send_push accepts family_account_id
+            async_register_push_service(self.hass, self.engine)
+            handler = self.hass.services.registered[(DOMAIN, PUSH_SERVICE_SEND)]
+            self.fcm.sent_messages.clear()
+            await handler(
+                ServiceCall(
+                    data=SEND_PUSH_SCHEMA(
+                        {
+                            "error_code": "custom",
+                            "title": "Hello",
+                            "body": "World",
+                            "family_account_id": acc_id,
+                        }
+                    )
+                )
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 1)
+
+            # White-label labels (`nova_type_*` and `nova:type:*`)
+            dev_reg = dr.async_get(self.hass)
+            ent_reg = er.async_get(self.hass)
+            dev_reg.devices["dev_wl_valve"] = dr.DeviceEntry(
+                id="dev_wl_valve", identifiers={("mqtt", "wl_valve")}, name="Main Valve"
+            )
+            valve_ent = ent_reg.async_get_or_create(
+                "switch", "mqtt", "wl_valve", suggested_object_id="wl_valve", device_id="dev_wl_valve"
+            )
+            valve_ent.labels = {"nova_type_valve"}
+
+            dev_reg.devices["dev_wl_water"] = dr.DeviceEntry(
+                id="dev_wl_water", identifiers={("mqtt", "wl_water")}, name="Roof Tank"
+            )
+            water_ent = ent_reg.async_get_or_create(
+                "sensor", "mqtt", "wl_water", suggested_object_id="wl_water", device_id="dev_wl_water"
+            )
+            water_ent.labels = {"nova:type:water_level_sensor"}
+
+            dev_reg.devices["dev_wl_soil"] = dr.DeviceEntry(
+                id="dev_wl_soil", identifiers={("mqtt", "wl_soil")}, name="Garden Pot"
+            )
+            soil_ent = ent_reg.async_get_or_create(
+                "sensor", "mqtt", "wl_soil", suggested_object_id="wl_soil", device_id="dev_wl_soil"
+            )
+            soil_ent.labels = {"nova_type_soil_moisture_sensor"}
+
+            dev_wl_printer = dr.DeviceEntry(
+                id="dev_wl_printer",
+                identifiers={("mqtt", "wl_printer")},
+                name="Workshop Printer",
+            )
+            dev_wl_printer.labels = {"nova_type_printer_3d"}
+            dev_reg.devices["dev_wl_printer"] = dev_wl_printer
+            ent_reg.async_get_or_create(
+                "sensor", "mqtt", "wl_printer", suggested_object_id="wl_printer", device_id="dev_wl_printer"
+            )
+
+            self.assertTrue(
+                self.engine._device_has_valve(
+                    "dev_wl_valve",
+                    self.engine._resolve_entity_metadata("switch.wl_valve", State("switch.wl_valve", "on")),
+                )
+            )
+            self.assertTrue(self.engine._is_water_level_device("dev_wl_water"))
+            self.assertTrue(self.engine._is_soil_moisture_device("dev_wl_soil"))
+            self.assertTrue(self.engine._is_printer_3d_device("dev_wl_printer"))
+
+        asyncio.run(_run())
+
+    def test_fcm_v1_payload_apns_ios_and_android_separation(self) -> None:
+        """Android omits apns block; iOS emits APNs headers, interruption-level, and localized aps.alert."""
+        base_data = {
+            "schema_version": "2",
+            "alert_group": "safety",
+            "error_code": "smoke",
+            "error_detail": "smoke_detected",
+            "severity": "critical",
+            "device_name": "Bếp Tầng 1",
+            "room_name": "Nhà bếp",
+            "action_kind": "turn_off_siren",
+            "is_test": "false",
+        }
+        android_payload = build_fcm_v1_payload(
+            fcm_token="fcm_android_1",
+            data=base_data,
+            high_priority=True,
+            ttl_seconds=300,
+            platform="android",
+            locale="vi",
+            now_seconds=1700000000,
+        )
+        self.assertEqual(android_payload["message"]["android"]["priority"], "HIGH")
+        self.assertNotIn("apns", android_payload["message"])
+
+        ios_urgent = build_fcm_v1_payload(
+            fcm_token="fcm_ios_1",
+            data=base_data,
+            high_priority=True,
+            ttl_seconds=300,
+            platform="ios",
+            locale="vi",
+            now_seconds=1700000000,
+        )
+        apns = ios_urgent["message"]["apns"]
+        self.assertEqual(apns["headers"]["apns-push-type"], "alert")
+        self.assertEqual(apns["headers"]["apns-priority"], "10")
+        self.assertEqual(apns["headers"]["apns-expiration"], "1700000300")
+        aps = apns["payload"]["aps"]
+        self.assertEqual(aps["mutable-content"], 1)
+        self.assertEqual(aps["content-available"], 1)
+        self.assertEqual(aps["interruption-level"], "time-sensitive")
+        self.assertEqual(aps["thread-id"], "safety")
+        self.assertEqual(aps["category"], "turn_off_siren")
+        self.assertEqual(aps["alert"]["title"], "Phát hiện khói")
+        self.assertEqual(aps["alert"]["body"], "Bếp Tầng 1 • Nhà bếp")
+
+        ios_env_en = build_fcm_v1_payload(
+            fcm_token="fcm_ios_2",
+            data={
+                "schema_version": "2",
+                "alert_group": "environment",
+                "error_code": "temp",
+                "severity": "environment",
+                "device_name": "Living Temp",
+                "room_name": "Living Room",
+                "metric_value": "37.5",
+                "metric_unit": "°C",
+                "is_test": "false",
+            },
+            high_priority=False,
+            ttl_seconds=120,
+            platform="ios",
+            locale="en",
+            now_seconds=1700000000,
+        )
+        apns_en = ios_env_en["message"]["apns"]
+        self.assertEqual(apns_en["headers"]["apns-priority"], "5")
+        self.assertEqual(apns_en["payload"]["aps"]["interruption-level"], "active")
+        self.assertEqual(apns_en["payload"]["aps"]["alert"]["title"], "Temperature Threshold Alert")
+        self.assertEqual(apns_en["payload"]["aps"]["alert"]["body"], "Living Temp • Living Room • 37.5 °C")
+
+        custom_title, custom_body = build_apns_fallback_alert(
+            {
+                "error_code": "custom",
+                "custom_title": "Cảnh báo riêng",
+                "custom_body": "Nội dung tùy biến",
+            },
+            locale="vi",
+        )
+        self.assertEqual((custom_title, custom_body), ("Cảnh báo riêng", "Nội dung tùy biến"))
+
+    def test_ios_device_registration_forwards_platform_and_locale(self) -> None:
+        """Registering an iOS device passes platform='ios' and locale to FCM sender on alert/test."""
+        async def _run() -> None:
+            await dispatch_ws(
+                self.hass,
+                {"id": 1001, "type": f"{DOMAIN}/push/admin/config_set", "service_account_json": VALID_SA_JSON},
+            )
+            reg_res = await dispatch_ws(
+                self.hass,
+                {
+                    "id": 1002,
+                    "type": f"{DOMAIN}/push/register",
+                    "device_id": "iphone_16_pro",
+                    "platform": "ios",
+                    "locale": "en",
+                    "fcm_token": "tok_ios_1234567890",
+                    "enabled": True,
+                },
+            )
+            self.assertTrue(reg_res["success"])
+            dev = self.store.get_device("iphone_16_pro")
+            self.assertIsNotNone(dev)
+            self.assertEqual(dev.platform, "ios")
+            self.assertEqual(dev.device_name, "iOS Device")
+
+            test_res = await dispatch_ws(
+                self.hass,
+                {
+                    "id": 1003,
+                    "type": f"{DOMAIN}/push/test",
+                    "device_id": "iphone_16_pro",
+                    "locale": "en",
+                },
+            )
+            self.assertTrue(test_res["success"])
+            self.assertEqual(len(self.fcm.sent_messages), 1)
+            sent = self.fcm.sent_messages[0]
+            self.assertEqual(sent["platform"], "ios")
+            self.assertEqual(sent["locale"], "en")
 
         asyncio.run(_run())
 

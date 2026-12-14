@@ -86,8 +86,15 @@ class _RecordingFcmClient(FcmHttpV1Client):
         fcm_token: str,
         data: dict[str, str],
         high_priority: bool = True,
+        ttl_seconds: int = 300,
+        platform: str = "android",
+        locale: str = "vi",
+        apns_title: str | None = None,
+        apns_body: str | None = None,
     ) -> FcmSendResult:
-        self.sent_messages.append({"token": fcm_token, "data": dict(data)})
+        self.sent_messages.append(
+            {"token": fcm_token, "data": dict(data), "platform": platform, "locale": locale}
+        )
         return FcmSendResult(success=True, message_id=f"projects/p/messages/{len(self.sent_messages)}")
 
 
@@ -696,7 +703,7 @@ class HinaCompanionPushHistoryTests(unittest.TestCase):
             # Verify Fam1 sees ONLY fam1's login + living_room battery + living_room camera offline (3 items)
             fam1_res = await dispatch_ws(
                 hass,
-                {"id": 11, "type": WS_TYPE_PUSH_HISTORY_LIST, "limit": 50, "sora_token": fam1_tok},
+                {"id": 11, "type": WS_TYPE_PUSH_HISTORY_LIST, "limit": 50, "family_token": fam1_tok},
             )
             fam1_items = fam1_res["result"]["items"]
             self.assertEqual(len(fam1_items), 3)

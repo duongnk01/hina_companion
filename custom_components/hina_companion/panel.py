@@ -106,6 +106,10 @@ async def async_register_companion_panel(hass: HomeAssistant) -> None:
         sidebar_icon=PANEL_SIDEBAR_ICON,
         module_url=f"{PANEL_ASSET_URL}?v={VERSION}-{asset_hash}",
         require_admin=True,
+        config={
+            "domain": DOMAIN,
+            "brand_title": PANEL_SIDEBAR_TITLE,
+        },
     )
 
 

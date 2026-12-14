@@ -1,4 +1,4 @@
-"""Data models and validation helpers for Sora Home FCM push notifications."""
+"""Data models and validation helpers for Hina Companion FCM push notifications."""
 
 from __future__ import annotations
 
@@ -522,14 +522,20 @@ class HomePushPolicy:
 
 def build_push_user_key(
     ha_user_id: str | None,
-    sora_account_id: str | None,
+    family_account_id: str | None,
 ) -> str:
-    """Return canonical per-user storage key (`sora:<id>` or `ha:<id>`)."""
-    if isinstance(sora_account_id, str) and sora_account_id.strip():
-        return f"sora:{sora_account_id.strip()}"
+    """Return canonical per-user storage key (`sora:<id>` for stored Family continuity, or `ha:<id>`)."""
+    if isinstance(family_account_id, str) and family_account_id.strip():
+        return f"sora:{family_account_id.strip()}"
     if isinstance(ha_user_id, str) and ha_user_id.strip():
         return f"ha:{ha_user_id.strip()}"
     return "ha:default"
+
+
+def family_user_key_variants(account_id: str) -> tuple[str, str]:
+    """Return both legacy `sora:<id>` and neutral `family:<id>` user keys."""
+    clean = account_id.strip()
+    return (f"sora:{clean}", f"family:{clean}")
 
 
 @dataclass(slots=True)
@@ -711,19 +717,25 @@ class RegisteredPushDevice:
         raw_muted_until = data.get("group_muted_until")
         if raw_muted_until is None:
             raw_muted_until = data.get("alert_type_muted_until")
+        platform = str(data.get("platform") or "android").strip().lower() or "android"
+        default_name = (
+            "iOS Device"
+            if platform in {"ios", "apple", "ipados"}
+            else "Android Device"
+        )
         return cls(
             device_id=str(data["device_id"]),
-            device_name=str(data.get("device_name") or "Android Device"),
+            device_name=str(data.get("device_name") or default_name),
             app_version=str(data.get("app_version") or ""),
-            platform=str(data.get("platform") or "android"),
+            platform=platform,
             fcm_token=str(data.get("fcm_token") or ""),
             enabled=bool(data.get("enabled", True)),
             alert_groups=groups,
             cooldown_seconds=normalize_cooldown_seconds(data.get("cooldown_seconds")),
             locale=str(data.get("locale") or "vi"),
             ha_user_id=data.get("ha_user_id"),
-            sora_account_id=data.get("sora_account_id"),
-            sora_session_id=data.get("sora_session_id"),
+            sora_account_id=data.get("family_account_id") or data.get("sora_account_id"),
+            sora_session_id=data.get("family_session_id") or data.get("sora_session_id"),
             all_rooms=bool(data.get("all_rooms", True)),
             allowed_area_ids=[
                 str(a) for a in (data.get("allowed_area_ids") or []) if isinstance(a, str)
@@ -752,6 +764,8 @@ class RegisteredPushDevice:
             "cooldown_seconds": self.cooldown_seconds,
             "locale": self.locale,
             "ha_user_id": self.ha_user_id,
+            "family_account_id": self.sora_account_id,
+            "family_session_id": self.sora_session_id,
             "sora_account_id": self.sora_account_id,
             "sora_session_id": self.sora_session_id,
             "all_rooms": self.all_rooms,
@@ -776,6 +790,8 @@ class RegisteredPushDevice:
             "cooldown_seconds": self.cooldown_seconds,
             "locale": self.locale,
             "ha_user_id": self.ha_user_id,
+            "family_account_id": self.sora_account_id,
+            "family_session_id": self.sora_session_id,
             "sora_account_id": self.sora_account_id,
             "sora_session_id": self.sora_session_id,
             "all_rooms": self.all_rooms,

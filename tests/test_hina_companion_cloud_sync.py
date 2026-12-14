@@ -30,7 +30,10 @@ from custom_components.hina_companion.const import (  # noqa: E402
     EVENT_HOME_CONFIG_UPDATED,
     EVENT_USER_PROFILE_UPDATED,
 )
-from custom_components.hina_companion.cloud_sync.models import user_key_to_safe_filename  # noqa: E402
+from custom_components.hina_companion.cloud_sync.models import (  # noqa: E402
+    safe_filename_to_user_key,
+    user_key_to_safe_filename,
+)
 from custom_components.hina_companion.cloud_sync.store import CloudSyncStoreManager  # noqa: E402
 
 
@@ -955,6 +958,221 @@ class TestHinaCompanionCloudSync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             legacy_get["result"]["sections"]["dashboard_and_sensors"]["selected_indoor_sensor_id"],
             "",
+        )
+
+    async def test_family_token_and_family_user_key_prefix_cloud_sync(self) -> None:
+        """Cloud Sync accepts neutral family_token and family:<id> profile storage keys."""
+        self.assertEqual(user_key_to_safe_filename("family:acc_1"), "family_acc_1")
+        self.assertEqual(safe_filename_to_user_key("family_acc_1"), "family:acc_1")
+
+        account_id, fam_token, _ = await self._create_family_token(
+            username="nova_user",
+            all_rooms=True,
+            modify_devices=True,
+        )
+        patch_prof = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/profile/patch",
+                "family_token": fam_token,
+                "device_id": "flutter_ios_1",
+                "sections": {"appearance_and_experience": {"theme_selection_mode": "night"}},
+            },
+        )
+        self.assertTrue(patch_prof["success"])
+
+        get_prof = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/profile/get", "family_token": fam_token},
+        )
+        self.assertTrue(get_prof["success"])
+        self.assertEqual(
+            get_prof["result"]["sections"]["appearance_and_experience"]["theme_selection_mode"],
+            "night",
+        )
+
+        patch_home = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/home_config/patch",
+                "family_token": fam_token,
+                "sections": {
+                    "device_customizations": {"door_sensor_visual_types": {"dev_living_door": "GATE"}}
+                },
+            },
+        )
+        self.assertTrue(patch_home["success"])
+        get_home = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/home_config/get", "family_token": fam_token},
+        )
+        self.assertTrue(get_home["success"])
+        self.assertEqual(
+            get_home["result"]["sections"]["device_customizations"]["door_sensor_visual_types"]["dev_living_door"],
+            "GATE",
+        )
+
+        # Also verify admin/list enriches stored family:<account_id> profiles as user_type="family"
+        mgr = self.hass.data[DOMAIN]["cloud_sync_manager"]
+        await mgr.async_patch_user_profile(
+            f"family:{account_id}",
+            sections={"appearance_and_experience": {"theme_selection_mode": "day"}},
+        )
+        list_resp = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/profile/admin/list"},
+        )
+        self.assertTrue(list_resp["success"])
+        fam_entries = [
+            p for p in list_resp["result"]["profiles"] if p["user_key"] == f"family:{account_id}"
+        ]
+        self.assertEqual(len(fam_entries), 1)
+        self.assertEqual(fam_entries[0]["user_type"], "family")
+        self.assertEqual(fam_entries[0]["username"], "nova_user")
+
+    async def test_app_id_namespacing_isolation_and_account_cleanup(self) -> None:
+        """Tier-1 user profiles support optional app_id namespace without overwriting default or sibling apps."""
+        account_id, fam_token, _ = await self._create_family_token(
+            username="multi_app_user",
+            all_rooms=True,
+        )
+
+        p_default = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/profile/patch",
+                "family_token": fam_token,
+                "sections": {"appearance_and_experience": {"theme_selection_mode": "auto"}},
+            },
+        )
+        self.assertTrue(p_default["success"])
+        self.assertNotIn("app_id", p_default["result"])
+
+        events_before = len(self.hass.bus.events)
+        p_nova = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/profile/patch",
+                "family_token": fam_token,
+                "app_id": "Nova_Home",
+                "sections": {"appearance_and_experience": {"theme_selection_mode": "night"}},
+            },
+        )
+        self.assertTrue(p_nova["success"])
+        self.assertEqual(p_nova["result"]["app_id"], "nova_home")
+
+        p_alpha = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/profile/patch",
+                "family_token": fam_token,
+                "app_id": "alpha-ios",
+                "sections": {"appearance_and_experience": {"theme_selection_mode": "day"}},
+            },
+        )
+        self.assertTrue(p_alpha["success"])
+        self.assertEqual(p_alpha["result"]["app_id"], "alpha-ios")
+
+        fired = [
+            e for e in self.hass.bus.events[events_before:]
+            if e[0] == EVENT_USER_PROFILE_UPDATED
+        ]
+        self.assertEqual(fired[0][1]["app_id"], "nova_home")
+        self.assertEqual(fired[1][1]["app_id"], "alpha-ios")
+
+        g_default = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/profile/get", "family_token": fam_token},
+        )
+        g_nova = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/profile/get",
+                "family_token": fam_token,
+                "app_id": "nova_home",
+            },
+        )
+        g_alpha = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/profile/get",
+                "family_token": fam_token,
+                "app_id": "alpha-ios",
+            },
+        )
+        self.assertEqual(
+            g_default["result"]["sections"]["appearance_and_experience"]["theme_selection_mode"],
+            "auto",
+        )
+        self.assertEqual(
+            g_nova["result"]["sections"]["appearance_and_experience"]["theme_selection_mode"],
+            "night",
+        )
+        self.assertEqual(
+            g_alpha["result"]["sections"]["appearance_and_experience"]["theme_selection_mode"],
+            "day",
+        )
+
+        for bad_app in ("../evil", "has.dot", "bad/slash"):
+            bad_res = await dispatch_ws(
+                self.hass,
+                {
+                    "id": self._next_id(),
+                    "type": f"{DOMAIN}/profile/get",
+                    "family_token": fam_token,
+                    "app_id": bad_app,
+                },
+            )
+            self.assertFalse(bad_res["success"])
+            self.assertEqual(bad_res["error"]["code"], "validation_error")
+
+        list_all = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/profile/admin/list"},
+        )
+        self.assertTrue(list_all["success"])
+        nova_only = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/profile/admin/list", "app_id": "nova_home"},
+        )
+        self.assertEqual(len(nova_only["result"]["profiles"]), 1)
+        self.assertEqual(nova_only["result"]["profiles"][0]["app_id"], "nova_home")
+
+        admin_get_nova = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/profile/admin/get",
+                "user_key": f"family:{account_id}",
+                "app_id": "nova_home",
+            },
+        )
+        self.assertTrue(admin_get_nova["success"])
+        self.assertEqual(admin_get_nova["result"]["app_id"], "nova_home")
+
+        del_acc = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/auth/accounts/delete",
+                "account_id": account_id,
+            },
+        )
+        self.assertTrue(del_acc["success"])
+        after_list = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/profile/admin/list"},
+        )
+        self.assertEqual(
+            [p for p in after_list["result"]["profiles"] if account_id in p["user_key"]],
+            [],
         )
 
 

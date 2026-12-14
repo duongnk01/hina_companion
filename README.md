@@ -38,3 +38,8 @@ Sau khi hoàn tất **Cách 1** hoặc **Cách 2** và đã khởi động lại
 3. Tìm **Hina Companion** → chọn và nhấn **Submit / Xác nhận** để hoàn tất.
 
 > **Lưu ý:** Bạn chỉ cần thêm **Hina Companion** một lần duy nhất cho mỗi Home Assistant. Sau khi kích hoạt, mục **Hina Companion** sẽ xuất hiện ở thanh menu bên trái để bạn theo dõi và quản lý khi cần.
+
+## Protocol & API Documentation
+
+Tài liệu đặc tả giao thức WebSocket, HTTP Endpoints, Push Notifications v2, Family Auth & Dynamic Branding cho client/SDK: [PROTOCOL.md](PROTOCOL.md).
+

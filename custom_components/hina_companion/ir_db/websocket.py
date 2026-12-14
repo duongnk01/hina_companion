@@ -61,7 +61,7 @@ async def ws_ir_db_match(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Match learned IR commands against precomputed Sora IR DB fingerprints."""
+    """Match learned IR commands against precomputed Hina Companion IR DB fingerprints."""
     catalog = _get_ir_db_catalog(hass)
     if catalog is None:
         connection.send_error(msg["id"], "not_loaded", "Hina Companion is not loaded.")

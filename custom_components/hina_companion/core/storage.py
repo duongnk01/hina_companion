@@ -56,6 +56,7 @@ def get_capabilities(
             "schema_version": CLOUD_SYNC_SCHEMA_VERSION,
             "max_user_profile_bytes": MAX_USER_PROFILE_BYTES,
             "max_home_config_bytes": MAX_HOME_CONFIG_BYTES,
+            "app_id_namespacing": True,
         },
         "ir_db": resolved_ir_db,
         "remotes": {
@@ -79,5 +80,6 @@ def get_capabilities(
             "user_push_prefs": True,
             "history": True,
             "control_failure": True,
+            "apns_supported": True,
         },
     }

@@ -26,7 +26,10 @@ from .models import (
     HOME_CONFIG_SCHEMA,
     HOME_SUBMAP_TO_SECTION,
     default_user_profile_sections,
+    normalize_app_id,
     normalize_stored_user_profile_sections,
+    parse_profile_storage_suffix,
+    profile_storage_suffix,
     safe_filename_to_user_key,
     user_key_to_safe_filename,
     validate_home_config_patch,
@@ -113,9 +116,10 @@ class CloudSyncStoreManager:
         self,
         user_key: str,
         *,
+        app_id: str | None = None,
         include_sections: bool = True,
     ) -> dict[str, Any]:
-        safe_suffix = user_key_to_safe_filename(user_key)
+        safe_suffix, clean_app = profile_storage_suffix(user_key, app_id)
         canonical_key = user_key.strip()
         async with self._get_user_lock(safe_suffix):
             data = await self._get_user_store(safe_suffix).async_load()
@@ -131,10 +135,14 @@ class CloudSyncStoreManager:
                 "app_version": "",
                 "source_device_id": "",
             }
+            if clean_app is not None:
+                out["app_id"] = clean_app
             if include_sections:
                 out["sections"] = default_user_profile_sections()
             return out
 
+        stored_app = data.get("app_id")
+        resolved_app = stored_app if isinstance(stored_app, str) and stored_app else clean_app
         result: dict[str, Any] = {
             "exists": True,
             "user_key": data.get("user_key", canonical_key),
@@ -145,6 +153,8 @@ class CloudSyncStoreManager:
             "app_version": str(data.get("app_version") or ""),
             "source_device_id": str(data.get("source_device_id") or ""),
         }
+        if resolved_app is not None:
+            result["app_id"] = resolved_app
         if include_sections:
             result["sections"] = normalize_stored_user_profile_sections(data.get("sections"))
         return result
@@ -158,8 +168,9 @@ class CloudSyncStoreManager:
         device_name: str = "",
         app_version: str = "",
         seed_only: bool = False,
+        app_id: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
-        safe_suffix = user_key_to_safe_filename(user_key)
+        safe_suffix, clean_app = profile_storage_suffix(user_key, app_id)
         canonical_key = user_key.strip()
         clean_patch = validate_user_profile_sections(sections)
 
@@ -198,36 +209,40 @@ class CloudSyncStoreManager:
             )
             if not changed:
                 if existed and existing is not None:
-                    return (
-                        {
-                            "exists": True,
-                            "user_key": existing.get("user_key", canonical_key),
-                            "revision": int(existing.get("revision") or 0),
-                            "updated_at": int(existing.get("updated_at") or 0),
-                            "size_bytes": int(existing.get("size_bytes") or size_bytes),
-                            "device_name": str(existing.get("device_name") or ""),
-                            "app_version": str(existing.get("app_version") or ""),
-                            "source_device_id": str(existing.get("source_device_id") or ""),
-                            "changed": False,
-                            "sections": merged_sections,
-                        },
-                        False,
+                    stored_app = existing.get("app_id")
+                    resolved_app = (
+                        stored_app if isinstance(stored_app, str) and stored_app else clean_app
                     )
-                return (
-                    {
-                        "exists": False,
-                        "user_key": canonical_key,
-                        "revision": 0,
-                        "updated_at": 0,
-                        "size_bytes": 0,
-                        "device_name": "",
-                        "app_version": "",
-                        "source_device_id": "",
+                    unchanged_out: dict[str, Any] = {
+                        "exists": True,
+                        "user_key": existing.get("user_key", canonical_key),
+                        "revision": int(existing.get("revision") or 0),
+                        "updated_at": int(existing.get("updated_at") or 0),
+                        "size_bytes": int(existing.get("size_bytes") or size_bytes),
+                        "device_name": str(existing.get("device_name") or ""),
+                        "app_version": str(existing.get("app_version") or ""),
+                        "source_device_id": str(existing.get("source_device_id") or ""),
                         "changed": False,
-                        "sections": default_user_profile_sections(),
-                    },
-                    False,
-                )
+                        "sections": merged_sections,
+                    }
+                    if resolved_app is not None:
+                        unchanged_out["app_id"] = resolved_app
+                    return unchanged_out, False
+                empty_out: dict[str, Any] = {
+                    "exists": False,
+                    "user_key": canonical_key,
+                    "revision": 0,
+                    "updated_at": 0,
+                    "size_bytes": 0,
+                    "device_name": "",
+                    "app_version": "",
+                    "source_device_id": "",
+                    "changed": False,
+                    "sections": default_user_profile_sections(),
+                }
+                if clean_app is not None:
+                    empty_out["app_id"] = clean_app
+                return empty_out, False
 
             prev_rev = int(existing.get("revision") or 0) if existed and existing else 0
             prev_updated_at = max(
@@ -237,7 +252,7 @@ class CloudSyncStoreManager:
             new_rev = _next_revision(prev_rev)
             now_ms = _next_updated_at_ms(prev_updated_at)
             self._last_user_updated_at[safe_suffix] = now_ms
-            record = {
+            record: dict[str, Any] = {
                 "user_key": canonical_key,
                 "revision": new_rev,
                 "updated_at": now_ms,
@@ -247,6 +262,8 @@ class CloudSyncStoreManager:
                 "source_device_id": str(device_id or "").strip(),
                 "sections": merged_sections,
             }
+            if clean_app is not None:
+                record["app_id"] = clean_app
             await store.async_save(record)
 
         return (
@@ -258,8 +275,13 @@ class CloudSyncStoreManager:
             True,
         )
 
-    async def async_delete_user_profile(self, user_key: str) -> bool:
-        safe_suffix = user_key_to_safe_filename(user_key)
+    async def async_delete_user_profile(
+        self,
+        user_key: str,
+        *,
+        app_id: str | None = None,
+    ) -> bool:
+        safe_suffix, _ = profile_storage_suffix(user_key, app_id)
         async with self._get_user_lock(safe_suffix):
             store = self._get_user_store(safe_suffix)
             existing = await store.async_load()
@@ -274,6 +296,36 @@ class CloudSyncStoreManager:
             self._user_stores.pop(safe_suffix, None)
         return existed
 
+    async def async_delete_all_user_profiles_for_user(self, user_key: str) -> int:
+        """Delete default and all app-namespaced Cloud Profiles for `user_key`."""
+        base_suffix = user_key_to_safe_filename(user_key)
+        canonical_key = user_key.strip()
+        prefix = f"{USER_PROFILE_STORAGE_PREFIX}."
+        candidate_suffixes: set[str] = {base_suffix, *self._user_stores.keys()}
+
+        in_memory_storage = getattr(self._hass, "_storage", None)
+        if isinstance(in_memory_storage, dict):
+            for key in in_memory_storage:
+                if isinstance(key, str) and key.startswith(prefix):
+                    candidate_suffixes.add(key[len(prefix) :])
+
+        disk_suffixes = await self._hass.async_add_executor_job(
+            self._scan_disk_user_profile_suffixes
+        )
+        candidate_suffixes.update(disk_suffixes)
+
+        deleted_count = 0
+        for suffix in sorted(candidate_suffixes):
+            parsed = parse_profile_storage_suffix(suffix)
+            if parsed is None:
+                continue
+            parsed_uk, parsed_app = parsed
+            if parsed_uk != canonical_key:
+                continue
+            if await self.async_delete_user_profile(parsed_uk, app_id=parsed_app):
+                deleted_count += 1
+        return deleted_count
+
     def _scan_disk_user_profile_suffixes(self) -> list[str]:
         prefix = f"{USER_PROFILE_STORAGE_PREFIX}."
         found: list[str] = []
@@ -285,13 +337,18 @@ class CloudSyncStoreManager:
                         continue
                     if entry.name.startswith(prefix):
                         suffix = entry.name[len(prefix) :]
-                        if safe_filename_to_user_key(suffix) is not None:
+                        if parse_profile_storage_suffix(suffix) is not None:
                             found.append(suffix)
         except Exception:
             return []
         return found
 
-    async def async_list_user_profiles(self) -> list[dict[str, Any]]:
+    async def async_list_user_profiles(
+        self,
+        *,
+        app_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clean_filter = normalize_app_id(app_id)
         prefix = f"{USER_PROFILE_STORAGE_PREFIX}."
         suffixes: set[str] = set(self._user_stores.keys())
 
@@ -300,7 +357,7 @@ class CloudSyncStoreManager:
             for key in in_memory_storage:
                 if isinstance(key, str) and key.startswith(prefix):
                     suffix = key[len(prefix) :]
-                    if safe_filename_to_user_key(suffix) is not None:
+                    if parse_profile_storage_suffix(suffix) is not None:
                         suffixes.add(suffix)
 
         disk_suffixes = await self._hass.async_add_executor_job(
@@ -310,11 +367,18 @@ class CloudSyncStoreManager:
 
         profiles: list[dict[str, Any]] = []
         for suffix in sorted(suffixes):
-            user_key = safe_filename_to_user_key(suffix)
-            if user_key is None:
+            parsed = parse_profile_storage_suffix(suffix)
+            if parsed is None:
+                continue
+            user_key, parsed_app = parsed
+            if clean_filter is not None and parsed_app != clean_filter:
                 continue
             try:
-                meta = await self.async_get_user_profile(user_key, include_sections=False)
+                meta = await self.async_get_user_profile(
+                    user_key,
+                    app_id=parsed_app,
+                    include_sections=False,
+                )
             except CloudSyncValidationError:
                 continue
             if meta.get("exists"):

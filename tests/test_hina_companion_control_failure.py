@@ -48,12 +48,18 @@ class _FakeFcmClient:
         data: dict[str, Any],
         high_priority: bool = True,
         ttl_seconds: int = 300,
+        platform: str = "android",
+        locale: str = "vi",
+        apns_title: str | None = None,
+        apns_body: str | None = None,
     ) -> FcmSendResult:
         self.sent.append(
             {
                 "token": fcm_token,
                 "data": dict(data),
                 "high_priority": high_priority,
+                "platform": platform,
+                "locale": locale,
             }
         )
         return FcmSendResult(success=True, message_id=f"msg_{len(self.sent)}")
@@ -646,3 +652,89 @@ class TestHinaCompanionControlFailure(unittest.IsolatedAsyncioTestCase):
             "script.no_trace_script", "device_offline", "Device is unavailable"
         )
         self.assertEqual(len(self.fcm.sent), 0)
+
+    async def test_family_token_accepted_by_control_failure_and_history_endpoints(self) -> None:
+        """Neutral family_token works for control failure reporting, manual intent, and push history."""
+        _, fam_token = await self._create_family_user(
+            username="cf_family", all_rooms=True, allowed_area_ids=[]
+        )
+        reg = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/push/register",
+                "device_id": "cf_ios_dev",
+                "fcm_token": "tok_cf_ios",
+                "platform": "ios",
+                "family_token": fam_token,
+            },
+        )
+        self.assertTrue(reg["success"])
+
+        intent_res = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/push/register_manual_intent",
+                "entity_id": "scene.evening",
+                "device_id": "cf_ios_dev",
+                "family_token": fam_token,
+            },
+        )
+        self.assertTrue(intent_res["success"])
+        self.assertTrue(intent_res["result"]["registered"])
+
+        rep_res = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/push/report_control_failure",
+                "failure_kind": "device_control",
+                "reason_code": "device_offline",
+                "ha_device_id": self.living_dev_id,
+                "entity_id": "light.living_room",
+                "device_name": "Living Light",
+                "source_device_id": "cf_ios_dev",
+                "family_token": fam_token,
+            },
+        )
+        self.assertTrue(rep_res["success"])
+        self.assertTrue(rep_res["result"]["sent"])
+
+        hist = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/push/history/list",
+                "family_token": fam_token,
+            },
+        )
+        self.assertTrue(hist["success"])
+        items = hist["result"]["items"]
+        self.assertGreaterEqual(len(items), 1)
+        event_id = items[0]["event_id"]
+
+        mark_res = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/push/history/mark_read",
+                "event_ids": [event_id],
+                "is_read": True,
+                "family_token": fam_token,
+            },
+        )
+        self.assertTrue(mark_res["success"])
+        self.assertEqual(mark_res["result"]["updated_count"], 1)
+
+        del_res = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/push/history/delete",
+                "event_ids": [event_id],
+                "family_token": fam_token,
+            },
+        )
+        self.assertTrue(del_res["success"])
+        self.assertEqual(del_res["result"]["deleted_count"], 1)

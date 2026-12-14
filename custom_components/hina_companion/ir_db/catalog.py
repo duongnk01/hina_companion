@@ -508,7 +508,7 @@ class IrDbCatalog:
         return payload
 
     async def async_get_capability(self) -> dict[str, Any]:
-        """Return lightweight capabilities.ir_db summary for sora_home/info."""
+        """Return lightweight capabilities.ir_db summary for {DOMAIN}/info."""
         payload, _ = await self._hass.async_add_executor_job(self._build_index_sync)
         if not payload["available"]:
             return {

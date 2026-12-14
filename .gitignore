@@ -26,6 +26,8 @@ tools/ir_db_converter/sources/
 tools/ir_db_converter/result/
 tools/ir_db_converter/out/
 
-#dev variant & local promotion helper
+#dev variant & local promotion helper / notes
 dev/
 scripts/promote_dev_to_live.py
+guide_me.md
+

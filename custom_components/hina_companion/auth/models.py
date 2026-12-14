@@ -1,4 +1,4 @@
-"""Data models and validation helpers for Sora Family authentication."""
+"""Data models and validation helpers for Family authentication."""
 
 from __future__ import annotations
 
@@ -44,8 +44,8 @@ def validate_account_id(account_id: str) -> str:
 
 
 @dataclass(slots=True)
-class SoraPermissions:
-    """Feature and room-scope permissions for a Sora Family account."""
+class FamilyPermissions:
+    """Feature and room-scope permissions for a Family account."""
 
     all_rooms: bool = False
     allowed_area_ids: list[str] = field(default_factory=list)
@@ -63,7 +63,7 @@ class SoraPermissions:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> SoraPermissions:
+    def from_dict(cls, data: dict[str, Any] | None) -> FamilyPermissions:
         if not isinstance(data, dict):
             return cls()
         raw_areas = data.get("allowed_area_ids") or []
@@ -78,15 +78,15 @@ class SoraPermissions:
 
 
 @dataclass(slots=True)
-class SoraAccount:
-    """Persisted Sora Family user account."""
+class FamilyAccount:
+    """Persisted Family user account."""
 
     account_id: str
     username: str
     display_name: str
     password_hash: str
     enabled: bool
-    permissions: SoraPermissions
+    permissions: FamilyPermissions
     created_at: int
     updated_at: int
 
@@ -114,22 +114,22 @@ class SoraAccount:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> SoraAccount:
+    def from_dict(cls, data: dict[str, Any]) -> FamilyAccount:
         return cls(
             account_id=str(data["account_id"]),
             username=str(data["username"]),
             display_name=str(data.get("display_name") or data["username"]),
             password_hash=str(data["password_hash"]),
             enabled=bool(data.get("enabled", True)),
-            permissions=SoraPermissions.from_dict(data.get("permissions")),
+            permissions=FamilyPermissions.from_dict(data.get("permissions")),
             created_at=int(data.get("created_at", 0)),
             updated_at=int(data.get("updated_at", 0)),
         )
 
 
 @dataclass(slots=True)
-class SoraSessionRecord:
-    """Active Sora Family session persisted in .storage/sora_home.auth."""
+class FamilySessionRecord:
+    """Active Family session persisted in .storage/{domain}.auth."""
 
     session_id: str
     token_hash: str
@@ -152,7 +152,7 @@ class SoraSessionRecord:
             "last_seen_at": self.last_seen_at,
         }
 
-    def to_public_dict(self, account: SoraAccount | None) -> dict[str, Any]:
+    def to_public_dict(self, account: FamilyAccount | None) -> dict[str, Any]:
         return {
             "session_id": self.session_id,
             "account_id": self.account_id,
@@ -165,7 +165,7 @@ class SoraSessionRecord:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> SoraSessionRecord:
+    def from_dict(cls, data: dict[str, Any]) -> FamilySessionRecord:
         return cls(
             session_id=str(data["session_id"]),
             token_hash=str(data["token_hash"]),
@@ -179,7 +179,7 @@ class SoraSessionRecord:
 
 
 @dataclass(slots=True)
-class SoraOtpRecord:
+class FamilyOtpRecord:
     """In-memory single-use 6-digit pairing OTP."""
 
     otp_id: str
@@ -198,3 +198,10 @@ class SoraOtpRecord:
             "created_at": self.created_at,
             "expires_at": self.expires_at,
         }
+
+
+# Backward-compatible aliases
+SoraPermissions = FamilyPermissions
+SoraAccount = FamilyAccount
+SoraSessionRecord = FamilySessionRecord
+SoraOtpRecord = FamilyOtpRecord

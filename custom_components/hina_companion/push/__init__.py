@@ -1,4 +1,4 @@
-"""Push notifications module setup and lifecycle for Sora Home."""
+"""Push notifications module setup and lifecycle for Hina Companion."""
 
 from __future__ import annotations
 

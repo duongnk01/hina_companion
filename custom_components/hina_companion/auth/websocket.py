@@ -1,4 +1,4 @@
-"""WebSocket commands for Sora Family authentication and permissions."""
+"""WebSocket commands for Family authentication and permissions."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from .store import (
     AccountDisabledError,
     AccountNotFoundError,
     DuplicateUsernameError,
+    FamilyAuthStoreManager,
     InvalidCredentialsError,
-    InvalidSoraTokenError,
+    InvalidFamilyTokenError,
     OtpNotFoundError,
     SessionNotFoundError,
-    SoraAuthStoreManager,
 )
 
 WS_TYPE_OTP_CREATE = f"{DOMAIN}/auth/otp/create"
@@ -61,10 +61,19 @@ AUTH_WS_COMMANDS = (
 )
 
 
-def _get_auth_manager(hass: HomeAssistant) -> SoraAuthStoreManager | None:
+def _get_auth_manager(hass: HomeAssistant) -> FamilyAuthStoreManager | None:
     domain_data = hass.data.get(DOMAIN)
     manager = domain_data.get("auth_manager") if isinstance(domain_data, dict) else None
-    return manager if isinstance(manager, SoraAuthStoreManager) else None
+    return manager if isinstance(manager, FamilyAuthStoreManager) else None
+
+
+def _extract_family_token(msg: dict[str, Any]) -> str:
+    """Return family_token (preferred) or legacy sora_token from a WS message."""
+    for key in ("family_token", "sora_token"):
+        val = msg.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
 
 
 def _get_scope_analyzer(hass: HomeAssistant) -> ScopeAnalyzer:
@@ -309,7 +318,12 @@ async def ws_auth_accounts_delete(
     domain_data = hass.data.get(DOMAIN)
     cloud_sync_mgr = domain_data.get("cloud_sync_manager") if isinstance(domain_data, dict) else None
     if cloud_sync_mgr is not None:
-        await cloud_sync_mgr.async_delete_user_profile(f"sora:{msg['account_id']}")
+        if hasattr(cloud_sync_mgr, "async_delete_all_user_profiles_for_user"):
+            await cloud_sync_mgr.async_delete_all_user_profiles_for_user(f"family:{msg['account_id']}")
+            await cloud_sync_mgr.async_delete_all_user_profiles_for_user(f"sora:{msg['account_id']}")
+        else:
+            await cloud_sync_mgr.async_delete_user_profile(f"family:{msg['account_id']}")
+            await cloud_sync_mgr.async_delete_user_profile(f"sora:{msg['account_id']}")
 
     connection.send_result(msg["id"], {"deleted": True})
 
@@ -421,7 +435,8 @@ async def ws_auth_login(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_ME,
-        vol.Required("sora_token"): str,
+        vol.Optional("family_token"): vol.Any(str, None),
+        vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
 @websocket_api.async_response
@@ -434,9 +449,13 @@ async def ws_auth_me(
     if manager is None:
         connection.send_error(msg["id"], "not_ready", "Auth manager is not initialized.")
         return
+    token = _extract_family_token(msg)
+    if not token:
+        connection.send_error(msg["id"], "invalid_sora_token", "Missing family_token or sora_token.")
+        return
     try:
-        result = await manager.async_get_me(msg["sora_token"])
-    except InvalidSoraTokenError as err:
+        result = await manager.async_get_me(token)
+    except InvalidFamilyTokenError as err:
         connection.send_error(msg["id"], "invalid_sora_token", str(err))
         return
     except AccountDisabledError as err:
@@ -460,7 +479,8 @@ async def ws_auth_me(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_LOGOUT,
-        vol.Required("sora_token"): str,
+        vol.Optional("family_token"): vol.Any(str, None),
+        vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
 @websocket_api.async_response
@@ -473,9 +493,13 @@ async def ws_auth_logout(
     if manager is None:
         connection.send_error(msg["id"], "not_ready", "Auth manager is not initialized.")
         return
+    token = _extract_family_token(msg)
+    if not token:
+        connection.send_error(msg["id"], "invalid_sora_token", "Missing family_token or sora_token.")
+        return
     try:
-        await manager.async_logout(msg["sora_token"])
-    except (InvalidSoraTokenError, AccountDisabledError) as err:
+        await manager.async_logout(token)
+    except (InvalidFamilyTokenError, AccountDisabledError) as err:
         connection.send_error(msg["id"], "invalid_sora_token", str(err))
         return
     connection.send_result(msg["id"], {"logged_out": True})
@@ -484,7 +508,8 @@ async def ws_auth_logout(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_CHANGE_PASSWORD,
-        vol.Required("sora_token"): str,
+        vol.Optional("family_token"): vol.Any(str, None),
+        vol.Optional("sora_token"): vol.Any(str, None),
         vol.Required("current_password"): str,
         vol.Required("new_password"): str,
     }
@@ -499,13 +524,17 @@ async def ws_auth_change_password(
     if manager is None:
         connection.send_error(msg["id"], "not_ready", "Auth manager is not initialized.")
         return
+    token = _extract_family_token(msg)
+    if not token:
+        connection.send_error(msg["id"], "invalid_sora_token", "Missing family_token or sora_token.")
+        return
     try:
         await manager.async_change_password(
-            sora_token=msg["sora_token"],
+            token,
             current_password=msg["current_password"],
             new_password=msg["new_password"],
         )
-    except InvalidSoraTokenError as err:
+    except InvalidFamilyTokenError as err:
         connection.send_error(msg["id"], "invalid_sora_token", str(err))
         return
     except AccountDisabledError as err:
@@ -523,7 +552,8 @@ async def ws_auth_change_password(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_SCOPE_METADATA,
-        vol.Required("sora_token"): str,
+        vol.Optional("family_token"): vol.Any(str, None),
+        vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
 @websocket_api.async_response
@@ -536,9 +566,13 @@ async def ws_auth_scope_metadata(
     if auth_manager is None:
         connection.send_error(msg["id"], "not_ready", "Auth manager is not initialized.")
         return
+    token = _extract_family_token(msg)
+    if not token:
+        connection.send_error(msg["id"], "invalid_sora_token", "Missing family_token or sora_token.")
+        return
     try:
-        await auth_manager.async_resolve_account_id(msg["sora_token"])
-    except InvalidSoraTokenError as err:
+        await auth_manager.async_resolve_account_id(token)
+    except InvalidFamilyTokenError as err:
         connection.send_error(msg["id"], "invalid_sora_token", str(err))
         return
     except AccountDisabledError as err:
@@ -550,7 +584,7 @@ async def ws_auth_scope_metadata(
 
 
 def async_register_auth_commands(hass: HomeAssistant) -> None:
-    """Register all Sora Family auth WebSocket commands."""
+    """Register all Family auth WebSocket commands."""
     for handler in (
         ws_auth_otp_create,
         ws_auth_otp_list,

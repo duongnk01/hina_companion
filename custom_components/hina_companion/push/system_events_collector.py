@@ -21,7 +21,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class SystemEventsCollector:
-    """Listens to Sora-relevant auth and cloud sync events for notification history."""
+    """Listens to Hina Companion auth and cloud sync events for notification history."""
 
     def __init__(
         self,

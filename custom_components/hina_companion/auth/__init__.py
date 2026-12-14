@@ -1,4 +1,4 @@
-"""Sora Family internal authentication & permission module."""
+"""Family internal authentication & permission module."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from ..const import AUTH_OTP_HTTP_VIEW_REGISTERED_KEY, DOMAIN
 from .http_view import HinaAuthExchangeOtpView
 from .scope_analyzer import ScopeAnalyzer
-from .store import SoraAuthStoreManager
+from .store import FamilyAuthStoreManager
 from .websocket import AUTH_WS_COMMANDS, async_register_auth_commands
 
 __all__ = [
@@ -19,9 +19,9 @@ __all__ = [
 
 
 async def async_setup_auth(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Initialize Sora Family auth store, HTTP OTP view, and WS commands."""
+    """Initialize Family auth store, HTTP OTP view, and WS commands."""
     domain_data = hass.data.setdefault(DOMAIN, {})
-    auth_manager = SoraAuthStoreManager(hass)
+    auth_manager = FamilyAuthStoreManager(hass)
     await auth_manager.async_load()
     domain_data["auth_manager"] = auth_manager
     domain_data["scope_analyzer"] = ScopeAnalyzer(hass)

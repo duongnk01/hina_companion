@@ -1,4 +1,4 @@
-"""Virtual IR/RF remotes management for Sora Home."""
+"""Virtual IR/RF remotes management for Hina Companion."""
 
 from __future__ import annotations
 

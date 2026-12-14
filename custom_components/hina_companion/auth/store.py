@@ -1,4 +1,4 @@
-"""Persistent auth store manager for Sora Family accounts, sessions, and OTPs."""
+"""Persistent auth store manager for Family accounts, sessions, and OTPs."""
 
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ from ..const import (
 )
 from .models import (
     AuthValidationError,
-    SoraAccount,
-    SoraOtpRecord,
-    SoraPermissions,
-    SoraSessionRecord,
+    FamilyAccount,
+    FamilyOtpRecord,
+    FamilyPermissions,
+    FamilySessionRecord,
     normalize_and_validate_username,
     validate_password,
 )
@@ -49,8 +49,11 @@ class AccountDisabledError(PermissionError):
     """Raised when logging into or using a disabled account."""
 
 
-class InvalidSoraTokenError(PermissionError):
-    """Raised when a sora_token is missing, unknown, or revoked."""
+class InvalidFamilyTokenError(PermissionError):
+    """Raised when a family_token/sora_token is missing, unknown, or revoked."""
+
+
+InvalidSoraTokenError = InvalidFamilyTokenError
 
 
 class SessionNotFoundError(LookupError):
@@ -111,8 +114,8 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-class SoraAuthStoreManager:
-    """Manage Sora Family accounts, sessions, and pairing OTPs."""
+class FamilyAuthStoreManager:
+    """Manage Family accounts, sessions, and pairing OTPs."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
@@ -121,9 +124,9 @@ class SoraAuthStoreManager:
         )
         self._lock = asyncio.Lock()
         self._loaded = False
-        self._accounts: dict[str, SoraAccount] = {}
-        self._sessions: dict[str, SoraSessionRecord] = {}
-        self._otps: dict[str, SoraOtpRecord] = {}
+        self._accounts: dict[str, FamilyAccount] = {}
+        self._sessions: dict[str, FamilySessionRecord] = {}
+        self._otps: dict[str, FamilyOtpRecord] = {}
         self._ip_attempts: dict[str, list[float]] = {}
         # token_hash -> (account_id, expires_monotonic) for final profile/save flush after session_revoked
         self._revoked_profile_grace: dict[str, tuple[str, float]] = {}
@@ -137,11 +140,11 @@ class SoraAuthStoreManager:
             if isinstance(data, dict):
                 for raw_acc in data.get("accounts", []):
                     if isinstance(raw_acc, dict) and "account_id" in raw_acc:
-                        acc = SoraAccount.from_dict(raw_acc)
+                        acc = FamilyAccount.from_dict(raw_acc)
                         self._accounts[acc.account_id] = acc
                 for raw_sess in data.get("sessions", []):
                     if isinstance(raw_sess, dict) and "session_id" in raw_sess:
-                        sess = SoraSessionRecord.from_dict(raw_sess)
+                        sess = FamilySessionRecord.from_dict(raw_sess)
                         if sess.account_id in self._accounts:
                             self._sessions[sess.session_id] = sess
             self._loaded = True
@@ -162,7 +165,7 @@ class SoraAuthStoreManager:
         action: str,
         account_id: str,
         session_id: str | None = None,
-        permissions: SoraPermissions | None = None,
+        permissions: FamilyPermissions | None = None,
         extra: dict[str, Any] | None = None,
     ) -> None:
         bus = getattr(self._hass, "bus", None)
@@ -203,7 +206,7 @@ class SoraAuthStoreManager:
         code = f"{secrets.randbelow(1_000_000):06d}"
         otp_id = f"otp_{secrets.token_hex(6)}"
         masked = f"{code[:2]}****"
-        record = SoraOtpRecord(
+        record = FamilyOtpRecord(
             otp_id=otp_id,
             code_hash=hash_token(code),
             masked_code=masked,
@@ -245,7 +248,7 @@ class SoraAuthStoreManager:
         code: str,
         remote_ip: str = "unknown",
         consume: bool = False,
-    ) -> SoraOtpRecord:
+    ) -> FamilyOtpRecord:
         """Verify a 6-digit verification code with per-IP rate limiting; optionally consume it."""
         await self._ensure_loaded()
         now_mono = time.monotonic()
@@ -296,12 +299,12 @@ class SoraAuthStoreManager:
         self,
         code: str,
         remote_ip: str = "unknown",
-    ) -> SoraOtpRecord:
+    ) -> FamilyOtpRecord:
         """Verify a 6-digit OTP with per-IP rate limiting and consume it on match."""
         return await self.async_verify_otp(code, remote_ip=remote_ip, consume=True)
 
     async def async_list_accounts(self) -> list[dict[str, Any]]:
-        """Return all Sora Family accounts (public fields only)."""
+        """Return all Family accounts (public fields only)."""
         await self._ensure_loaded()
         async with self._lock:
             return [acc.to_public_dict() for acc in self._accounts.values()]
@@ -312,16 +315,16 @@ class SoraAuthStoreManager:
         display_name: str,
         password: str,
         enabled: bool = True,
-        permissions: dict[str, Any] | SoraPermissions | None = None,
+        permissions: dict[str, Any] | FamilyPermissions | None = None,
     ) -> dict[str, Any]:
-        """Create a new Sora Family account."""
+        """Create a new Family account."""
         await self._ensure_loaded()
         norm_username = normalize_and_validate_username(username)
         valid_password = validate_password(password)
         perms = (
             permissions
-            if isinstance(permissions, SoraPermissions)
-            else SoraPermissions.from_dict(permissions)
+            if isinstance(permissions, FamilyPermissions)
+            else FamilyPermissions.from_dict(permissions)
         )
         now_ms = int(time.time() * 1000)
 
@@ -333,7 +336,7 @@ class SoraAuthStoreManager:
                     )
 
             account_id = f"acc_{norm_username}_{secrets.token_hex(3)}"
-            account = SoraAccount(
+            account = FamilyAccount(
                 account_id=account_id,
                 username=norm_username,
                 display_name=str(display_name or norm_username).strip() or norm_username,
@@ -352,7 +355,7 @@ class SoraAuthStoreManager:
         account_id: str,
         display_name: str | None = None,
         enabled: bool | None = None,
-        permissions: dict[str, Any] | SoraPermissions | None = None,
+        permissions: dict[str, Any] | FamilyPermissions | None = None,
     ) -> dict[str, Any]:
         """Update display_name, enabled flag, or permissions for an account."""
         await self._ensure_loaded()
@@ -378,8 +381,8 @@ class SoraAuthStoreManager:
             if permissions is not None:
                 new_perms = (
                     permissions
-                    if isinstance(permissions, SoraPermissions)
-                    else SoraPermissions.from_dict(permissions)
+                    if isinstance(permissions, FamilyPermissions)
+                    else FamilyPermissions.from_dict(permissions)
                 )
                 if new_perms.to_dict() != account.permissions.to_dict():
                     account.permissions = new_perms
@@ -414,7 +417,7 @@ class SoraAuthStoreManager:
         return public_acc
 
     async def async_reset_password(self, account_id: str, new_password: str) -> bool:
-        """Admin reset password for a Sora Family account."""
+        """Admin reset password for a Family account."""
         await self._ensure_loaded()
         valid_password = validate_password(new_password)
         now_ms = int(time.time() * 1000)
@@ -456,13 +459,13 @@ class SoraAuthStoreManager:
         ha_refresh_token_id: str | None = None,
         verification_code: str | None = None,
     ) -> dict[str, Any]:
-        """Authenticate Sora username + password and issue a sora_token session."""
+        """Authenticate Family username + password and issue a family_token session."""
         await self._ensure_loaded()
         norm_username = str(username or "").strip().lower()
         now_ms = int(time.time() * 1000)
 
         async with self._lock:
-            matched: SoraAccount | None = None
+            matched: FamilyAccount | None = None
             for acc in self._accounts.values():
                 if acc.username == norm_username:
                     matched = acc
@@ -472,9 +475,9 @@ class SoraAuthStoreManager:
                 raise InvalidCredentialsError("Invalid username or password.")
 
             if not matched.enabled:
-                raise AccountDisabledError("This Sora Family account has been disabled.")
+                raise AccountDisabledError("This Family account has been disabled.")
 
-            # Consume verification code only after Sora authentication succeeds
+            # Consume verification code only after Family authentication succeeds
             norm_code = str(verification_code or "").strip()
             used_otp = len(norm_code) == 6 and norm_code.isdigit()
             if used_otp:
@@ -484,9 +487,9 @@ class SoraAuthStoreManager:
                         self._otps.pop(otp_id, None)
                         break
 
-            raw_token = f"sora_{secrets.token_urlsafe(32)}"
+            raw_token = f"fam_{secrets.token_urlsafe(32)}"
             session_id = f"sess_{secrets.token_hex(8)}"
-            session = SoraSessionRecord(
+            session = FamilySessionRecord(
                 session_id=session_id,
                 token_hash=hash_token(raw_token),
                 account_id=matched.account_id,
@@ -499,6 +502,7 @@ class SoraAuthStoreManager:
             self._sessions[session_id] = session
             await self._async_save_locked()
             res_payload = {
+                "family_token": raw_token,
                 "sora_token": raw_token,
                 "session_id": session_id,
                 "account": matched.to_public_dict(),
@@ -516,27 +520,27 @@ class SoraAuthStoreManager:
         return res_payload
 
     def _find_session_by_token_locked(
-        self, sora_token: str
-    ) -> tuple[SoraSessionRecord, SoraAccount]:
-        if not sora_token or not isinstance(sora_token, str):
-            raise InvalidSoraTokenError("Missing or invalid sora_token.")
-        candidate_hash = hash_token(sora_token)
+        self, family_token: str
+    ) -> tuple[FamilySessionRecord, FamilyAccount]:
+        if not family_token or not isinstance(family_token, str):
+            raise InvalidFamilyTokenError("Missing or invalid family token.")
+        candidate_hash = hash_token(family_token)
         for sess in self._sessions.values():
             if hmac.compare_digest(sess.token_hash, candidate_hash):
                 acc = self._accounts.get(sess.account_id)
                 if acc is None:
-                    raise InvalidSoraTokenError("Account no longer exists.")
+                    raise InvalidFamilyTokenError("Account no longer exists.")
                 if not acc.enabled:
                     raise AccountDisabledError("Account is disabled.")
                 return sess, acc
-        raise InvalidSoraTokenError("Session not found or revoked.")
+        raise InvalidFamilyTokenError("Session not found or revoked.")
 
-    async def async_get_me(self, sora_token: str) -> dict[str, Any]:
-        """Validate sora_token, refresh last_seen_at, and return account info."""
+    async def async_get_me(self, family_token: str) -> dict[str, Any]:
+        """Validate family token, refresh last_seen_at, and return account info."""
         await self._ensure_loaded()
         now_ms = int(time.time() * 1000)
         async with self._lock:
-            sess, acc = self._find_session_by_token_locked(sora_token)
+            sess, acc = self._find_session_by_token_locked(family_token)
             sess.last_seen_at = now_ms
             return {
                 "valid": True,
@@ -544,29 +548,29 @@ class SoraAuthStoreManager:
                 "account": acc.to_public_dict(),
             }
 
-    async def async_resolve_account_id(self, sora_token: str) -> str:
-        """Validate sora_token and return its account_id."""
+    async def async_resolve_account_id(self, family_token: str) -> str:
+        """Validate family token and return its account_id."""
         await self._ensure_loaded()
         async with self._lock:
-            _, acc = self._find_session_by_token_locked(sora_token)
+            _, acc = self._find_session_by_token_locked(family_token)
             return acc.account_id
 
-    async def async_resolve_account_id_for_profile_save(self, sora_token: str) -> str:
-        """Validate sora_token or allow a short one-time grace flush right after session_revoked."""
+    async def async_resolve_account_id_for_profile_save(self, family_token: str) -> str:
+        """Validate family token or allow a short one-time grace flush right after session_revoked."""
         await self._ensure_loaded()
         now_mono = time.monotonic()
         async with self._lock:
             try:
-                _, acc = self._find_session_by_token_locked(sora_token)
+                _, acc = self._find_session_by_token_locked(family_token)
                 return acc.account_id
-            except InvalidSoraTokenError:
-                if not sora_token or not isinstance(sora_token, str):
+            except InvalidFamilyTokenError:
+                if not family_token or not isinstance(family_token, str):
                     raise
                 # Purge expired grace entries
                 for k, (_, exp) in list(self._revoked_profile_grace.items()):
                     if exp <= now_mono:
                         self._revoked_profile_grace.pop(k, None)
-                entry = self._revoked_profile_grace.pop(hash_token(sora_token), None)
+                entry = self._revoked_profile_grace.pop(hash_token(family_token), None)
                 if entry is None:
                     raise
                 account_id, expires_at = entry
@@ -574,33 +578,36 @@ class SoraAuthStoreManager:
                     raise
                 acc = self._accounts.get(account_id)
                 if acc is None:
-                    raise InvalidSoraTokenError("Account no longer exists.")
+                    raise InvalidFamilyTokenError("Account no longer exists.")
                 if not acc.enabled:
-                    raise AccountDisabledError("This Sora Family account has been disabled.")
+                    raise AccountDisabledError("This Family account has been disabled.")
                 return acc.account_id
 
-    async def async_logout(self, sora_token: str) -> bool:
-        """Invalidate a Sora session by its sora_token."""
+    async def async_logout(self, family_token: str) -> bool:
+        """Invalidate a Family session by its family_token/sora_token."""
         await self._ensure_loaded()
         async with self._lock:
-            sess, _ = self._find_session_by_token_locked(sora_token)
+            sess, _ = self._find_session_by_token_locked(family_token)
             self._sessions.pop(sess.session_id, None)
             await self._async_save_locked()
         return True
 
     async def async_change_password(
         self,
-        sora_token: str,
-        current_password: str,
-        new_password: str,
+        family_token: str | None = None,
+        current_password: str = "",
+        new_password: str = "",
+        *,
+        sora_token: str | None = None,
     ) -> bool:
         """Allow an authenticated Family user to change their own password."""
         await self._ensure_loaded()
+        token = family_token if family_token is not None else (sora_token or "")
         valid_new = validate_password(new_password)
         now_ms = int(time.time() * 1000)
 
         async with self._lock:
-            _, acc = self._find_session_by_token_locked(sora_token)
+            _, acc = self._find_session_by_token_locked(token)
             if not verify_password(str(current_password or ""), acc.password_hash):
                 raise InvalidCredentialsError("Current password is incorrect.")
             acc.password_hash = hash_password(valid_new)
@@ -609,7 +616,7 @@ class SoraAuthStoreManager:
         return True
 
     async def async_list_sessions(self) -> list[dict[str, Any]]:
-        """List all active Sora Family sessions."""
+        """List all active Family sessions."""
         await self._ensure_loaded()
         async with self._lock:
             return [
@@ -617,8 +624,8 @@ class SoraAuthStoreManager:
                 for sess in self._sessions.values()
             ]
 
-    async def async_revoke_session(self, session_id: str) -> SoraSessionRecord:
-        """Revoke an active Sora Family session by session_id."""
+    async def async_revoke_session(self, session_id: str) -> FamilySessionRecord:
+        """Revoke an active Family session by session_id."""
         await self._ensure_loaded()
         async with self._lock:
             sess = self._sessions.pop(session_id, None)
@@ -659,3 +666,6 @@ class SoraAuthStoreManager:
             tuple(perms.allowed_area_ids or ()),
             bool(perms.modify_devices),
         )
+
+
+SoraAuthStoreManager = FamilyAuthStoreManager

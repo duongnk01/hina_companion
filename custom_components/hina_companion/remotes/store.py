@@ -190,7 +190,7 @@ class RemoteStoreManager:
         record: dict[str, Any],
         ha_device_id: str | None = None,
     ) -> dict[str, Any]:
-        """Build lightweight response summary expected by Sora Home app."""
+        """Build lightweight response summary expected by Hina Companion clients."""
         resolved_device_id = ha_device_id
         if resolved_device_id is None:
             try:

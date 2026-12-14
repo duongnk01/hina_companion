@@ -22,6 +22,7 @@ from homeassistant.helpers.event import async_call_later
 from ..const import (
     DOMAIN,
     EVENT_AUTH_UPDATED,
+    PANEL_SIDEBAR_TITLE,
     PUSH_BATTERY_LOW_THRESHOLD,
     PUSH_BATTERY_RECOVERY_HYSTERESIS,
     PUSH_CONTROL_FAILURE_MANUAL_DEDUP_SECONDS,
@@ -55,6 +56,24 @@ from .models import (
 from .store import PushStoreManager
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _has_override_type_label(labels: Any, type_slug: str) -> bool:
+    """Return True if any HA label matches `<namespace>_type_<slug>` or `<namespace>:type:<slug>`."""
+    if not labels:
+        return False
+    clean_slug = type_slug.strip().lower()
+    if not clean_slug:
+        return False
+    underscore_suffix = f"_type_{clean_slug}"
+    colon_suffix = f":type:{clean_slug}"
+    for raw_label in labels:
+        if not isinstance(raw_label, str):
+            continue
+        clean = raw_label.strip().lower()
+        if clean.endswith(underscore_suffix) or clean.endswith(colon_suffix):
+            return True
+    return False
 
 _SAFETY_CLASS_TO_ERROR_CODE: dict[str, str] = {
     "smoke": "smoke",
@@ -915,7 +934,7 @@ class PushAlertEngine:
         self._offline_batch_timer: Callable[[], None] | None = None
 
     def start(self) -> None:
-        """Subscribe to HA state_changed and Sora auth update events."""
+        """Subscribe to HA state_changed and Family auth update events."""
         self._started_at_monotonic = time.monotonic()
         if self._unsub_state is None:
             self._unsub_state = self._hass.bus.async_listen(
@@ -993,6 +1012,7 @@ class PushAlertEngine:
             await self._store.async_delete_user_prefs(
                 build_push_user_key(None, account_id)
             )
+            await self._store.async_delete_user_prefs(f"family:{account_id.strip()}")
         elif action == "session_revoked" and session_id:
             removed = await self._store.async_unregister_by_session(session_id)
             self._clear_runtime_state_for_devices(removed)
@@ -1408,7 +1428,7 @@ class PushAlertEngine:
         for e in self._collect_device_entities(ha_device_id):
             if e.domain == "valve":
                 return True
-            if e.domain == "switch" and "sora_type_valve" in (getattr(e, "labels", ()) or ()):
+            if e.domain == "switch" and _has_override_type_label(getattr(e, "labels", ()), "valve"):
                 return True
         return False
 
@@ -1471,7 +1491,7 @@ class PushAlertEngine:
             return False
 
         for entry in dev_entries:
-            if "sora_type_water_level_sensor" in (getattr(entry, "labels", ()) or ()):
+            if _has_override_type_label(getattr(entry, "labels", ()), "water_level_sensor"):
                 return True
             if getattr(entry, "domain", None) == "sensor" and self._entity_device_class(entry) == "volume_storage":
                 return True
@@ -1505,7 +1525,7 @@ class PushAlertEngine:
         if self._is_water_level_device(ha_device_id, meta=meta, entries=dev_entries, dev_entry=dev_entry):
             return False
         for entry in dev_entries:
-            if "sora_type_soil_moisture_sensor" in (getattr(entry, "labels", ()) or ()):
+            if _has_override_type_label(getattr(entry, "labels", ()), "soil_moisture_sensor"):
                 return True
             if getattr(entry, "domain", None) == "sensor" and self._entity_device_class(entry) in {
                 "moisture",
@@ -1535,7 +1555,7 @@ class PushAlertEngine:
             plat = str(getattr(entry, "platform", "") or "").strip().lower()
             if plat in PRINTER_3D_PLATFORMS:
                 return True
-            if "sora_type_printer_3d" in (getattr(entry, "labels", ()) or ()):
+            if _has_override_type_label(getattr(entry, "labels", ()), "printer_3d"):
                 return True
         if any(tok in dev_text for tok in PRINTER_3D_ENTITY_TOKENS):
             return True
@@ -1552,7 +1572,7 @@ class PushAlertEngine:
                 cur_dev = dev_reg.async_get(cursor_id)
                 if cur_dev is None:
                     break
-                if "sora_type_printer_3d" in (getattr(cur_dev, "labels", ()) or ()):
+                if _has_override_type_label(getattr(cur_dev, "labels", ()), "printer_3d"):
                     return True
                 for ident in getattr(cur_dev, "identifiers", ()) or ():
                     if isinstance(ident, (list, tuple)) and ident:
@@ -1641,7 +1661,7 @@ class PushAlertEngine:
                 entry.domain == "siren" and not is_doorbell
             ):
                 return True
-            if entry.domain == "switch" and "sora_type_valve" in (getattr(entry, "labels", ()) or ()):
+            if entry.domain == "switch" and _has_override_type_label(getattr(entry, "labels", ()), "valve"):
                 return True
             if entry.domain == "binary_sensor":
                 if not any(tok in eid_lower for tok in (*WATER_FULL_TOKENS, *WATER_EMPTY_TOKENS)):
@@ -1898,6 +1918,8 @@ class PushAlertEngine:
                     fcm_token=reg_dev.fcm_token,
                     data=payload,
                     high_priority=False,
+                    platform=reg_dev.platform,
+                    locale=reg_dev.locale,
                 )
                 await self._store.async_mark_push_result(
                     reg_dev.device_id,
@@ -1933,6 +1955,8 @@ class PushAlertEngine:
                         fcm_token=reg_dev.fcm_token,
                         data=payload,
                         high_priority=False,
+                        platform=reg_dev.platform,
+                        locale=reg_dev.locale,
                     )
                     await self._store.async_mark_push_result(
                         reg_dev.device_id,
@@ -3446,6 +3470,8 @@ class PushAlertEngine:
             fcm_token=reg_dev.fcm_token,
             data=payload,
             high_priority=(severity in {"critical", "security"}),
+            platform=reg_dev.platform,
+            locale=reg_dev.locale,
         )
         await self._store.async_mark_push_result(
             reg_dev.device_id,
@@ -3488,7 +3514,7 @@ class PushAlertEngine:
             "severity": "environment",
             "event_id": event_id,
             "ha_device_id": "",
-            "device_name": "Sora Home",
+            "device_name": PANEL_SIDEBAR_TITLE,
             "room_name": "",
             "entity_id": "",
             "action_kind": "",
@@ -3508,7 +3534,7 @@ class PushAlertEngine:
                     alert_type="test",
                     severity="environment",
                     source="test",
-                    device_name="Sora Home",
+                    device_name=PANEL_SIDEBAR_TITLE,
                     triggered_at_epoch_ms=now_ms,
                     is_test=True,
                     visibility="user_only",
@@ -3520,6 +3546,8 @@ class PushAlertEngine:
             fcm_token=reg_dev.fcm_token,
             data=payload,
             high_priority=True,
+            platform=reg_dev.platform,
+            locale=locale or reg_dev.locale,
         )
         await self._store.async_mark_push_result(
             reg_dev.device_id,
@@ -3663,6 +3691,8 @@ class PushAlertEngine:
                 fcm_token=reg_dev.fcm_token,
                 data=payload,
                 high_priority=(severity in {"critical", "security"}),
+                platform=reg_dev.platform,
+                locale=effective_locale,
             )
             await self._store.async_mark_push_result(
                 reg_dev.device_id,
@@ -3724,6 +3754,7 @@ class PushAlertEngine:
         target_device_id: str | None = None,
         ha_user_id: str | None = None,
         sora_account_id: str | None = None,
+        family_account_id: str | None = None,
         priority: str | None = None,
         target: str | None = None,
         scope: str = "auto",
@@ -3732,6 +3763,8 @@ class PushAlertEngine:
         config = self._store.get_config()
         if config is None:
             return 0
+
+        resolved_account_id = family_account_id or sora_account_id
 
         resolved_code = (error_code or alert_type or "custom").strip().lower()
         canonical_code = canonicalize_error_code(resolved_code) or resolved_code
@@ -3761,9 +3794,9 @@ class PushAlertEngine:
             if normalized_target == "admins_only":
                 svc_visibility = "admin_only"
                 svc_target_user = ""
-            elif sora_account_id or ha_user_id:
+            elif resolved_account_id or ha_user_id:
                 svc_visibility = "user_only"
-                svc_target_user = build_push_user_key(ha_user_id, sora_account_id)
+                svc_target_user = build_push_user_key(ha_user_id, resolved_account_id)
             elif effective_scope == PUSH_SCOPE_ROOM_SCOPED:
                 svc_visibility = "room_scoped"
                 svc_target_user = ""
@@ -3799,7 +3832,7 @@ class PushAlertEngine:
                 continue
             if ha_user_id and reg_dev.ha_user_id != ha_user_id:
                 continue
-            if sora_account_id and reg_dev.sora_account_id != sora_account_id:
+            if resolved_account_id and reg_dev.sora_account_id != resolved_account_id:
                 continue
             if normalized_target == "admins_only" and reg_dev.sora_account_id is not None:
                 continue
@@ -3847,6 +3880,8 @@ class PushAlertEngine:
                 fcm_token=reg_dev.fcm_token,
                 data=payload,
                 high_priority=(severity in {"critical", "security"}),
+                platform=reg_dev.platform,
+                locale=reg_dev.locale,
             )
             await self._store.async_mark_push_result(
                 reg_dev.device_id,
@@ -4219,6 +4254,8 @@ class PushAlertEngine:
                     fcm_token=reg_dev.fcm_token,
                     data=payload,
                     high_priority=False,
+                    platform=reg_dev.platform,
+                    locale=reg_dev.locale,
                 )
                 await self._store.async_mark_push_result(
                     reg_dev.device_id,

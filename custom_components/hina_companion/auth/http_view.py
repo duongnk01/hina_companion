@@ -27,10 +27,10 @@ except ImportError:  # pragma: no cover - minimal test mocks
 from ..const import AUTH_OTP_HTTP_URL, DOMAIN
 from ..core.storage import async_get_home_signature, get_home_name
 from .store import (
+    FamilyAuthStoreManager,
     InvalidOtpError,
     OtpExpiredError,
     RateLimitedError,
-    SoraAuthStoreManager,
 )
 
 
@@ -111,7 +111,7 @@ class HinaAuthExchangeOtpView(HomeAssistantView):
         auth_store = (
             domain_data.get("auth_manager") if isinstance(domain_data, dict) else None
         )
-        if not isinstance(auth_store, SoraAuthStoreManager):
+        if not isinstance(auth_store, FamilyAuthStoreManager):
             return web.json_response(
                 {"error": "auth_unavailable", "message": "Family auth module not initialized"},
                 status=503,

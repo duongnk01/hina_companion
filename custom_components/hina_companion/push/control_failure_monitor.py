@@ -91,7 +91,7 @@ class _ManualTriggerIntent:
 
 
 class ManualTriggerIntentRegistry:
-    """Short-lived TTL map linking manual app script/scene runs to the triggering Sora/HA user."""
+    """Short-lived TTL map linking manual app script/scene runs to the triggering Family/HA user."""
 
     def __init__(self) -> None:
         self._intents: dict[str, _ManualTriggerIntent] = {}

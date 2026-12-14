@@ -1,4 +1,4 @@
-"""Persistent storage manager for Sora Home FCM config and registered devices."""
+"""Persistent storage manager for Hina Companion FCM config and registered devices."""
 
 from __future__ import annotations
 
@@ -283,11 +283,17 @@ class PushStoreManager:
                 if sora_account_id is not None
                 else None
             )
+            resolved_platform = (platform or "android").strip().lower() or "android"
+            default_name = (
+                "iOS Device"
+                if resolved_platform in {"ios", "apple", "ipados"}
+                else "Android Device"
+            )
             device = RegisteredPushDevice(
                 device_id=clean_id,
-                device_name=(device_name or "Android Device").strip(),
+                device_name=(device_name or "").strip() or default_name,
                 app_version=(app_version or "").strip(),
-                platform=(platform or "android").strip().lower(),
+                platform=resolved_platform,
                 fcm_token=resolved_token,
                 enabled=bool(enabled),
                 alert_groups=resolved_groups,

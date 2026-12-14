@@ -13,8 +13,8 @@ from homeassistant.core import HomeAssistant
 
 from ..auth.store import (
     AccountDisabledError,
-    InvalidSoraTokenError,
-    SoraAuthStoreManager,
+    FamilyAuthStoreManager,
+    InvalidFamilyTokenError,
 )
 from ..const import (
     DOMAIN,
@@ -30,6 +30,7 @@ from .models import (
     CloudSyncValidationError,
     HOME_CONFIG_SCHEMA,
     HOME_SUBMAP_TO_SECTION,
+    normalize_app_id,
 )
 from .store import CloudSyncStoreManager
 
@@ -65,10 +66,18 @@ def _get_cloud_sync_manager(hass: HomeAssistant) -> CloudSyncStoreManager | None
     return mgr if isinstance(mgr, CloudSyncStoreManager) else None
 
 
-def _get_auth_manager(hass: HomeAssistant) -> SoraAuthStoreManager | None:
+def _get_auth_manager(hass: HomeAssistant) -> FamilyAuthStoreManager | None:
     domain_data = hass.data.get(DOMAIN)
     mgr = domain_data.get("auth_manager") if isinstance(domain_data, dict) else None
-    return mgr if isinstance(mgr, SoraAuthStoreManager) else None
+    return mgr if isinstance(mgr, FamilyAuthStoreManager) else None
+
+
+def _extract_family_token(msg: dict[str, Any]) -> str | None:
+    for key in ("family_token", "sora_token"):
+        val = msg.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
 
 
 def _get_push_store(hass: HomeAssistant) -> Any | None:
@@ -79,7 +88,7 @@ def _get_push_store(hass: HomeAssistant) -> Any | None:
 async def _resolve_caller_context(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
-    sora_token: Any,
+    family_token: Any,
     *,
     allow_revoked_grace: bool = False,
 ) -> tuple[str | None, bool, bool, set[str], bool, tuple[str, str] | None]:
@@ -87,16 +96,16 @@ async def _resolve_caller_context(
 
     `error` is `(code, message)` when authentication fails.
     """
-    if isinstance(sora_token, str) and sora_token.strip():
-        clean_token = sora_token.strip()
+    if isinstance(family_token, str) and family_token.strip():
+        clean_token = family_token.strip()
         auth_mgr = _get_auth_manager(hass)
         if auth_mgr is None:
-            return None, True, False, set(), False, ("not_ready", "Sora auth module is not loaded.")
+            return None, True, False, set(), False, ("not_ready", "Family auth module is not loaded.")
 
         if allow_revoked_grace:
             try:
                 account_id = await auth_mgr.async_resolve_account_id_for_profile_save(clean_token)
-            except InvalidSoraTokenError as err:
+            except InvalidFamilyTokenError as err:
                 return None, True, False, set(), False, ("invalid_sora_token", str(err))
             except AccountDisabledError as err:
                 return None, True, False, set(), False, ("account_disabled", str(err))
@@ -113,7 +122,7 @@ async def _resolve_caller_context(
 
         try:
             me = await auth_mgr.async_get_me(clean_token)
-        except InvalidSoraTokenError as err:
+        except InvalidFamilyTokenError as err:
             return None, True, False, set(), False, ("invalid_sora_token", str(err))
         except AccountDisabledError as err:
             return None, True, False, set(), False, ("account_disabled", str(err))
@@ -210,6 +219,8 @@ def _count_home_config_entries(sections: dict[str, Any]) -> tuple[int, int]:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_PROFILE_GET,
+        vol.Optional("app_id"): vol.Any(str, None),
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -225,20 +236,30 @@ async def ws_profile_get(
         return
 
     user_key, _, _, _, _, auth_err = await _resolve_caller_context(
-        hass, connection, msg.get("sora_token")
+        hass, connection, _extract_family_token(msg)
     )
     if auth_err is not None or user_key is None:
         code, message = auth_err or ("invalid_sora_token", "Invalid credentials.")
         connection.send_error(msg["id"], code, message)
         return
 
-    result = await mgr.async_get_user_profile(user_key, include_sections=True)
+    try:
+        result = await mgr.async_get_user_profile(
+            user_key,
+            app_id=msg.get("app_id"),
+            include_sections=True,
+        )
+    except CloudSyncValidationError as err:
+        connection.send_error(msg["id"], "validation_error", str(err))
+        return
     connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_PROFILE_PATCH,
+        vol.Optional("app_id"): vol.Any(str, None),
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
         vol.Optional("device_id", default=""): str,
         vol.Optional("device_name", default=""): str,
@@ -259,7 +280,7 @@ async def ws_profile_patch(
         return
 
     user_key, _, _, _, _, auth_err = await _resolve_caller_context(
-        hass, connection, msg.get("sora_token"), allow_revoked_grace=True
+        hass, connection, _extract_family_token(msg), allow_revoked_grace=True
     )
     if auth_err is not None or user_key is None:
         code, message = auth_err or ("invalid_sora_token", "Invalid credentials.")
@@ -274,6 +295,7 @@ async def ws_profile_patch(
             device_name=msg.get("device_name", ""),
             app_version=msg.get("app_version", ""),
             seed_only=bool(msg.get("seed_only", False)),
+            app_id=msg.get("app_id"),
         )
     except CloudSyncPayloadTooLargeError as err:
         connection.send_error(msg["id"], "payload_too_large", str(err))
@@ -285,16 +307,16 @@ async def ws_profile_patch(
     if changed:
         bus = getattr(hass, "bus", None)
         if bus is not None and hasattr(bus, "async_fire"):
-            bus.async_fire(
-                EVENT_USER_PROFILE_UPDATED,
-                {
-                    "user_key": result["user_key"],
-                    "revision": result["revision"],
-                    "updated_at": result["updated_at"],
-                    "source_device_id": result["source_device_id"],
-                    "sections": result["sections"],
-                },
-            )
+            event_payload: dict[str, Any] = {
+                "user_key": result["user_key"],
+                "revision": result["revision"],
+                "updated_at": result["updated_at"],
+                "source_device_id": result["source_device_id"],
+                "sections": result["sections"],
+            }
+            if result.get("app_id"):
+                event_payload["app_id"] = result["app_id"]
+            bus.async_fire(EVENT_USER_PROFILE_UPDATED, event_payload)
 
     connection.send_result(msg["id"], result)
 
@@ -302,6 +324,7 @@ async def ws_profile_patch(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_HOME_CONFIG_GET,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -317,7 +340,7 @@ async def ws_home_config_get(
         return
 
     _, is_family, all_rooms, allowed_areas, _, auth_err = await _resolve_caller_context(
-        hass, connection, msg.get("sora_token")
+        hass, connection, _extract_family_token(msg)
     )
     if auth_err is not None:
         connection.send_error(msg["id"], auth_err[0], auth_err[1])
@@ -334,6 +357,7 @@ async def ws_home_config_get(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_HOME_CONFIG_PATCH,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
         vol.Optional("device_id", default=""): str,
         vol.Optional("device_name", default=""): str,
@@ -355,7 +379,7 @@ async def ws_home_config_patch(
         return
 
     _, is_family, all_rooms, allowed_areas, modify_devices, auth_err = await _resolve_caller_context(
-        hass, connection, msg.get("sora_token")
+        hass, connection, _extract_family_token(msg)
     )
     if auth_err is not None:
         connection.send_error(msg["id"], auth_err[0], auth_err[1])
@@ -428,7 +452,12 @@ async def ws_home_config_patch(
 # ---------------------------------------------------------------------------
 
 
-@websocket_api.websocket_command({vol.Required("type"): WS_TYPE_PROFILE_ADMIN_LIST})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_TYPE_PROFILE_ADMIN_LIST,
+        vol.Optional("app_id"): vol.Any(str, None),
+    }
+)
 @_require_admin
 @websocket_api.async_response
 async def ws_profile_admin_list(
@@ -439,6 +468,12 @@ async def ws_profile_admin_list(
     mgr = _get_cloud_sync_manager(hass)
     if mgr is None:
         connection.send_error(msg["id"], "not_ready", "Cloud sync manager not initialized.")
+        return
+
+    try:
+        app_filter = normalize_app_id(msg.get("app_id"))
+    except CloudSyncValidationError as err:
+        connection.send_error(msg["id"], "validation_error", str(err))
         return
 
     ha_users_by_id: dict[str, str] = {}
@@ -453,21 +488,21 @@ async def ws_profile_admin_list(
         except Exception:
             pass
 
-    sora_accounts_by_id: dict[str, dict[str, Any]] = {}
+    family_accounts_by_id: dict[str, dict[str, Any]] = {}
     auth_mgr = _get_auth_manager(hass)
     if auth_mgr is not None:
         for acc in await auth_mgr.async_list_accounts():
             acc_id = acc.get("account_id")
             if isinstance(acc_id, str) and acc_id:
-                sora_accounts_by_id[acc_id] = acc
+                family_accounts_by_id[acc_id] = acc
 
-    profiles = await mgr.async_list_user_profiles()
+    profiles = await mgr.async_list_user_profiles(app_id=app_filter)
     enriched: list[dict[str, Any]] = []
     for item in profiles:
         uk = str(item.get("user_key") or "")
-        if uk.startswith("sora:"):
-            acc_id = uk[5:]
-            acc = sora_accounts_by_id.get(acc_id)
+        if uk.startswith("family:") or uk.startswith("sora:"):
+            acc_id = uk.split(":", 1)[1]
+            acc = family_accounts_by_id.get(acc_id)
             enriched.append(
                 {
                     **item,
@@ -497,6 +532,7 @@ async def ws_profile_admin_list(
     {
         vol.Required("type"): WS_TYPE_PROFILE_ADMIN_GET,
         vol.Required("user_key"): str,
+        vol.Optional("app_id"): vol.Any(str, None),
         vol.Optional("include_payload", default=True): bool,
     }
 )
@@ -513,9 +549,16 @@ async def ws_profile_admin_get(
         return
 
     try:
+        clean_app = normalize_app_id(msg.get("app_id"))
+    except CloudSyncValidationError as err:
+        connection.send_error(msg["id"], "validation_error", str(err))
+        return
+
+    try:
         user_key = str(msg["user_key"]).strip()
         result = await mgr.async_get_user_profile(
             user_key,
+            app_id=clean_app,
             include_sections=bool(msg.get("include_payload", True)),
         )
     except CloudSyncValidationError as err:
@@ -525,6 +568,12 @@ async def ws_profile_admin_get(
     push_store = _get_push_store(hass)
     if push_store is not None and hasattr(push_store, "get_user_prefs"):
         user_prefs = push_store.get_user_prefs(user_key)
+        if user_prefs is None and ":" in user_key:
+            prefix, raw_id = user_key.split(":", 1)
+            if prefix == "family":
+                user_prefs = push_store.get_user_prefs(f"sora:{raw_id}")
+            elif prefix == "sora":
+                user_prefs = push_store.get_user_prefs(f"family:{raw_id}")
         result["push_user_prefs"] = (
             user_prefs.to_dict()
             if user_prefs is not None
@@ -540,6 +589,7 @@ async def ws_profile_admin_get(
     {
         vol.Required("type"): WS_TYPE_PROFILE_ADMIN_DELETE,
         vol.Required("user_key"): str,
+        vol.Optional("app_id"): vol.Any(str, None),
     }
 )
 @_require_admin
@@ -554,14 +604,23 @@ async def ws_profile_admin_delete(
         connection.send_error(msg["id"], "not_ready", "Cloud sync manager not initialized.")
         return
 
+    try:
+        clean_app = normalize_app_id(msg.get("app_id"))
+    except CloudSyncValidationError as err:
+        connection.send_error(msg["id"], "validation_error", str(err))
+        return
+
     user_key = msg["user_key"].strip()
     try:
-        deleted = await mgr.async_delete_user_profile(user_key)
+        deleted = await mgr.async_delete_user_profile(user_key, app_id=clean_app)
     except CloudSyncValidationError as err:
         connection.send_error(msg["id"], "invalid_user_key", str(err))
         return
 
-    connection.send_result(msg["id"], {"deleted": deleted, "user_key": user_key})
+    connection.send_result(
+        msg["id"],
+        {"deleted": deleted, "user_key": user_key, "app_id": clean_app},
+    )
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_TYPE_HOME_CONFIG_ADMIN_GET})

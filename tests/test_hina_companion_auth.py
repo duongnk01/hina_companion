@@ -64,6 +64,7 @@ class _FakeHaAuth:
         token_type: str = "",
     ) -> _FakeRefreshToken:
         self._counter += 1
+        self._last_client_name = client_name
         return _FakeRefreshToken(id=f"rt_{self._counter}", user=user, client_name=client_name)
 
     def async_create_access_token(self, refresh_token: _FakeRefreshToken) -> str:
@@ -202,12 +203,13 @@ class TestHinaCompanionAuth(unittest.IsolatedAsyncioTestCase):
 
         # Valid exchange keeps OTP active until login/revoke (consume=False)
         ok_resp = await view.post(
-            _FakeRequest(self.hass, {"otp": otp_code, "device_name": "Pixel 9"}, remote="10.0.0.5")
+            _FakeRequest(self.hass, {"otp": otp_code}, remote="10.0.0.5")
         )
         self.assertEqual(ok_resp.status, 200)
         ok_data = json.loads(ok_resp.body.decode("utf-8"))
         self.assertTrue(ok_data["access_token"].startswith("ha_access_"))
         self.assertIn("home_signature", ok_data)
+        self.assertTrue(self.hass.auth._last_client_name.startswith("Hina Family (SmartHome Device)"))
 
         # Re-using same OTP before login/revoke still succeeds
         reuse_resp = await view.post(
@@ -453,3 +455,90 @@ class TestHinaCompanionAuth(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(legacy_resp["success"])
         self.assertEqual(legacy_resp["error"]["code"], "unknown_command")
+
+    async def test_family_token_neutral_auth_flow_and_cleanup(self) -> None:
+        """Neutral family_token works across me/scope_metadata/change_password/logout and dual-key cleanup."""
+        create_res = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": "hina_companion/auth/accounts/create",
+                "username": "hina_member",
+                "display_name": "Hina Member",
+                "password": "secret123",
+                "enabled": True,
+                "permissions": {"all_rooms": True},
+            },
+        )
+        self.assertTrue(create_res["success"])
+        account_id = create_res["result"]["account"]["account_id"]
+
+        login_res = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": "hina_companion/auth/login",
+                "username": "hina_member",
+                "password": "secret123",
+                "device_name": "iPhone 16",
+                "app_version": "1.0.0",
+            },
+        )
+        self.assertTrue(login_res["success"])
+        family_token = login_res["result"]["family_token"]
+        self.assertEqual(family_token, login_res["result"]["sora_token"])
+        self.assertFalse(family_token.startswith("sora_"))
+
+        me_res = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": "hina_companion/auth/me", "family_token": family_token},
+        )
+        self.assertTrue(me_res["success"])
+        self.assertEqual(me_res["result"]["account"]["account_id"], account_id)
+
+        scope_res = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": "hina_companion/auth/scope_metadata", "family_token": family_token},
+        )
+        self.assertTrue(scope_res["success"])
+        self.assertIn("scene.good_night", scope_res["result"]["entity_referenced_areas"])
+
+        chg_res = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": "hina_companion/auth/change_password",
+                "family_token": family_token,
+                "current_password": "secret123",
+                "new_password": "newpass456",
+            },
+        )
+        self.assertTrue(chg_res["success"])
+
+        missing_res = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": "hina_companion/auth/me"},
+        )
+        self.assertFalse(missing_res["success"])
+        self.assertEqual(missing_res["error"]["code"], "invalid_sora_token")
+
+        logout_res = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": "hina_companion/auth/logout", "family_token": family_token},
+        )
+        self.assertTrue(logout_res["success"])
+        self.assertTrue(logout_res["result"]["logged_out"])
+
+        # Seed a neutral family:<account_id> Cloud Sync profile and verify delete_account removes it
+        cloud_mgr = self.hass.data[DOMAIN]["cloud_sync_manager"]
+        await cloud_mgr.async_patch_user_profile(
+            f"family:{account_id}",
+            sections={"appearance_and_experience": {"theme_selection_mode": "dawn"}},
+        )
+        del_acc = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": "hina_companion/auth/accounts/delete", "account_id": account_id},
+        )
+        self.assertTrue(del_acc["success"])
+        prof_after = await cloud_mgr.async_get_user_profile(f"family:{account_id}")
+        self.assertFalse(prof_after["exists"])

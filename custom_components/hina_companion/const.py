@@ -3,7 +3,7 @@
 import re
 
 DOMAIN = "hina_companion"
-VERSION = "2.9.0"
+VERSION = "2.11.0"
 API_VERSION = 1
 
 CLOUD_SYNC_SCHEMA_VERSION = 1
@@ -15,7 +15,8 @@ CLOUD_SYNC_MAX_REVISION = 10_000
 STORAGE_VERSION = 1
 USER_PROFILE_STORAGE_PREFIX = f"{DOMAIN}.user_profile"
 HOME_CONFIG_STORAGE_KEY = f"{DOMAIN}.home_config"
-USER_KEY_PATTERN = re.compile(r"^(ha|sora):[a-zA-Z0-9_-]{1,96}$")
+USER_KEY_PATTERN = re.compile(r"^(ha|family|sora):[a-zA-Z0-9_-]{1,96}$")
+APP_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 EVENT_USER_PROFILE_UPDATED = f"{DOMAIN}_user_profile_updated"
 EVENT_HOME_CONFIG_UPDATED = f"{DOMAIN}_home_config_updated"
 

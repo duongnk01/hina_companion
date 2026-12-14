@@ -21,6 +21,188 @@ _LOGGER = logging.getLogger(__name__)
 FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 FCM_SEND_URL_TEMPLATE = "https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
 TOKEN_REFRESH_MARGIN_SECONDS = 300
+APPLE_PLATFORMS = frozenset({"ios", "apple", "ipados", "tvos", "macos"})
+
+_APNS_TITLES_VI: dict[str, str] = {
+    "siren": "Còi báo động đang kích hoạt",
+    "smoke": "Phát hiện khói",
+    "gas": "Phát hiện rò rỉ gas",
+    "co": "Phát hiện khí CO",
+    "water_leak": "Phát hiện rò rỉ nước",
+    "overload": "Cảnh báo quá tải điện",
+    "water_heater_fault": "Lỗi bình nóng lạnh",
+    "valve_fault": "Lỗi van nước",
+    "water_level_overflow": "Cảnh báo tràn bồn nước",
+    "door": "Cửa mở bất thường",
+    "tamper": "Cảnh báo cạy mở thiết bị",
+    "vibration": "Phát hiện rung chấn",
+    "human_detected": "Phát hiện có người",
+    "tracker_zone": "Cập nhật vị trí thiết bị",
+    "doorbell_ring": "Có khách bấm chuông cửa",
+    "temp": "Nhiệt độ vượt ngưỡng",
+    "humidity": "Độ ẩm vượt ngưỡng",
+    "air_quality": "Chất lượng không khí kém",
+    "air_filter": "Cần kiểm tra màng lọc",
+    "water_full": "Khay nước đã đầy",
+    "water_empty": "Hết nước trong khay",
+    "water_level_low": "Mực nước xuống thấp",
+    "soil_moisture_low": "Độ ẩm đất xuống thấp",
+    "soil_moisture_high": "Độ ẩm đất quá cao",
+    "firmware_update": "Có bản cập nhật Firmware",
+    "control_failed": "Điều khiển thiết bị thất bại",
+    "device_offline": "Thiết bị mất kết nối",
+    "battery_low": "Pin thiết bị yếu",
+    "vacuum_error": "Robot hút bụi gặp lỗi",
+    "printer_3d_finished": "Máy in 3D đã hoàn tất",
+    "printer_3d_error": "Máy in 3D gặp lỗi",
+    "printer_3d_ams_humidity": "Độ ẩm hộp AMS tăng cao",
+    "test": "Thông báo thử nghiệm",
+    "custom": "Thông báo từ nhà thông minh",
+}
+
+_APNS_TITLES_EN: dict[str, str] = {
+    "siren": "Siren Triggered",
+    "smoke": "Smoke Detected",
+    "gas": "Gas Leak Detected",
+    "co": "Carbon Monoxide Detected",
+    "water_leak": "Water Leak Detected",
+    "overload": "Power Overload Alert",
+    "water_heater_fault": "Water Heater Fault",
+    "valve_fault": "Water Valve Fault",
+    "water_level_overflow": "Water Tank Overflow",
+    "door": "Door Open Alert",
+    "tamper": "Tamper Alert",
+    "vibration": "Vibration Detected",
+    "human_detected": "Person Detected",
+    "tracker_zone": "Tracker Zone Update",
+    "doorbell_ring": "Doorbell Ringing",
+    "temp": "Temperature Threshold Alert",
+    "humidity": "Humidity Threshold Alert",
+    "air_quality": "Poor Air Quality",
+    "air_filter": "Air Filter Maintenance",
+    "water_full": "Water Tank Full",
+    "water_empty": "Water Tank Empty",
+    "water_level_low": "Water Level Low",
+    "soil_moisture_low": "Soil Moisture Low",
+    "soil_moisture_high": "Soil Moisture High",
+    "firmware_update": "Firmware Update Available",
+    "control_failed": "Device Control Failed",
+    "device_offline": "Device Offline",
+    "battery_low": "Low Battery Alert",
+    "vacuum_error": "Robot Vacuum Error",
+    "printer_3d_finished": "3D Print Finished",
+    "printer_3d_error": "3D Printer Error",
+    "printer_3d_ams_humidity": "AMS Humidity High",
+    "test": "Test Notification",
+    "custom": "SmartHome Notification",
+}
+
+
+def build_apns_fallback_alert(
+    data: dict[str, str],
+    *,
+    locale: str = "vi",
+) -> tuple[str, str]:
+    """Build localized fallback APNs `(title, body)` from Schema v2 data payload."""
+    is_en = (locale or "vi").strip().lower().startswith("en")
+    titles = _APNS_TITLES_EN if is_en else _APNS_TITLES_VI
+    err_code = str(data.get("error_code") or data.get("alert_type") or "custom").strip().lower()
+    default_title = titles.get(err_code) or err_code.replace("_", " ").title() or (
+        "SmartHome Alert" if is_en else "Cảnh báo nhà thông minh"
+    )
+
+    device_name = str(data.get("device_name") or "").strip()
+    room_name = str(data.get("room_name") or "").strip()
+    metric_val = str(data.get("metric_value") or "").strip()
+    metric_unit = str(data.get("metric_unit") or "").strip()
+
+    parts = [p for p in (device_name, room_name) if p]
+    if metric_val:
+        parts.append(f"{metric_val}{(' ' + metric_unit) if metric_unit else ''}".strip())
+    default_body = " • ".join(parts) if parts else (
+        "SmartHome Alert" if is_en else "Cảnh báo thiết bị"
+    )
+
+    custom_title = str(data.get("custom_title") or "").strip()
+    custom_body = str(data.get("custom_body") or "").strip()
+    if custom_title or custom_body:
+        return (custom_title or default_title, custom_body or default_body)
+
+    if data.get("is_test") == "true" or err_code == "test":
+        test_title = device_name or "Hina Companion"
+        test_body = (
+            "Test push notification succeeded."
+            if is_en
+            else "Thông báo đẩy thử nghiệm thành công."
+        )
+        return test_title, test_body
+
+    return default_title, default_body
+
+
+def build_fcm_v1_payload(
+    *,
+    fcm_token: str,
+    data: dict[str, Any],
+    high_priority: bool = True,
+    ttl_seconds: int = 300,
+    platform: str = "android",
+    locale: str = "vi",
+    apns_title: str | None = None,
+    apns_body: str | None = None,
+    now_seconds: int | None = None,
+) -> dict[str, Any]:
+    """Assemble FCM HTTP v1 payload with Android config and optional Apple APNs block."""
+    clean_token = (fcm_token or "").strip()
+    effective_ttl = max(30, int(ttl_seconds))
+    str_data = {
+        str(k): ("" if v is None else str(v))
+        for k, v in data.items()
+    }
+    message: dict[str, Any] = {
+        "token": clean_token,
+        "android": {
+            "priority": "HIGH" if high_priority else "NORMAL",
+            "ttl": f"{effective_ttl}s",
+        },
+        "data": str_data,
+    }
+    if (platform or "android").strip().lower() in APPLE_PLATFORMS:
+        now_sec = int(now_seconds if now_seconds is not None else time.time())
+        fb_title, fb_body = build_apns_fallback_alert(str_data, locale=locale)
+        resolved_title = (apns_title or "").strip() or fb_title
+        resolved_body = (apns_body or "").strip() or fb_body
+        severity = str_data.get("severity", "").strip().lower()
+        alert_group = str_data.get("alert_group", "").strip().lower()
+        action_kind = str_data.get("action_kind", "").strip()
+        is_urgent = (
+            bool(high_priority)
+            or severity in {"critical", "security"}
+            or alert_group == "safety"
+        )
+        aps: dict[str, Any] = {
+            "alert": {
+                "title": resolved_title,
+                "body": resolved_body,
+            },
+            "sound": "default",
+            "mutable-content": 1,
+            "content-available": 1,
+            "interruption-level": "time-sensitive" if is_urgent else "active",
+        }
+        if alert_group:
+            aps["thread-id"] = alert_group
+        if action_kind:
+            aps["category"] = action_kind
+        message["apns"] = {
+            "headers": {
+                "apns-push-type": "alert",
+                "apns-priority": "10" if is_urgent else "5",
+                "apns-expiration": str(now_sec + effective_ttl),
+            },
+            "payload": {"aps": aps},
+        }
+    return {"message": message}
 
 
 def _b64url(data: bytes) -> str:
@@ -158,8 +340,12 @@ class FcmHttpV1Client:
         data: dict[str, Any],
         high_priority: bool = True,
         ttl_seconds: int = 300,
+        platform: str = "android",
+        locale: str = "vi",
+        apns_title: str | None = None,
+        apns_body: str | None = None,
     ) -> FcmSendResult:
-        """Send a data-only FCM HTTP v1 message to one Android registration token."""
+        """Send a Schema v2 FCM HTTP v1 message to Android or Apple registration token."""
         clean_token = (fcm_token or "").strip()
         if not clean_token:
             return FcmSendResult(
@@ -168,20 +354,16 @@ class FcmHttpV1Client:
                 error_message="Device has no FCM token.",
             )
 
-        str_data = {
-            str(k): ("" if v is None else str(v))
-            for k, v in data.items()
-        }
-        payload = {
-            "message": {
-                "token": clean_token,
-                "android": {
-                    "priority": "HIGH" if high_priority else "NORMAL",
-                    "ttl": f"{max(30, int(ttl_seconds))}s",
-                },
-                "data": str_data,
-            }
-        }
+        payload = build_fcm_v1_payload(
+            fcm_token=clean_token,
+            data=data,
+            high_priority=high_priority,
+            ttl_seconds=ttl_seconds,
+            platform=platform,
+            locale=locale,
+            apns_title=apns_title,
+            apns_body=apns_body,
+        )
         url = FCM_SEND_URL_TEMPLATE.format(project_id=config.project_id)
 
         for attempt in range(2):

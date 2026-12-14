@@ -27,6 +27,9 @@ class HinaCompanionPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._hass = null;
+    this._panel = null;
+    this._domain = "hina_companion";
+    this._brandTitle = "Hina Companion";
     this._narrow = false;
     this._loaded = false;
     this._loading = false;
@@ -84,8 +87,35 @@ class HinaCompanionPanel extends HTMLElement {
     }
   }
 
-  set panel(_panel) {
-    // Required by Home Assistant custom panel contract.
+  set panel(panel) {
+    this._panel = panel || null;
+    const cfg = (panel && panel.config) || {};
+    const nextDomain =
+      (typeof cfg.domain === "string" && cfg.domain.trim()) ||
+      this._domain;
+    const nextBrandTitle =
+      (typeof cfg.brand_title === "string" && cfg.brand_title.trim()) ||
+      (typeof panel?.title === "string" && panel.title.trim()) ||
+      this._brandTitle;
+    const domainChanged = nextDomain !== this._domain;
+    const titleChanged = nextBrandTitle !== this._brandTitle;
+    this._domain = nextDomain;
+    this._brandTitle = nextBrandTitle;
+    if (this._loaded) {
+      if (domainChanged) {
+        this._refreshAll();
+      } else if (titleChanged) {
+        this._render();
+      }
+    }
+  }
+
+  _wsType(path) {
+    return `${this._domain}/${path}`;
+  }
+
+  _apiUrl(path) {
+    return `/api/${this._domain}/${path}`;
   }
 
   _showToast(message, isError = false) {
@@ -112,17 +142,17 @@ class HinaCompanionPanel extends HTMLElement {
     try {
       const [accRes, sessRes, otpRes, cloudProfilesRes, homeConfigRes, infoRes, remotesRes, irDbRes, pushCfgRes, pushDevsRes, pushPolicyRes] =
         await Promise.all([
-          this._callWs({ type: "hina_companion/auth/accounts/list" }),
-          this._callWs({ type: "hina_companion/auth/sessions/list" }),
-          this._callWs({ type: "hina_companion/auth/otp/list" }),
-          this._callWs({ type: "hina_companion/profile/admin/list" }),
-          this._callWs({ type: "hina_companion/home_config/admin/get" }),
-          this._callWs({ type: "hina_companion/info" }),
-          this._callWs({ type: "hina_companion/remotes/list" }),
-          this._callWs({ type: "hina_companion/ir_db/index" }),
-          this._callWs({ type: "hina_companion/push/admin/config_get" }).catch(() => null),
-          this._callWs({ type: "hina_companion/push/admin/devices_list" }).catch(() => null),
-          this._callWs({ type: "hina_companion/push/admin/policy_get" }).catch(() => null),
+          this._callWs({ type: this._wsType("auth/accounts/list") }),
+          this._callWs({ type: this._wsType("auth/sessions/list") }),
+          this._callWs({ type: this._wsType("auth/otp/list") }),
+          this._callWs({ type: this._wsType("profile/admin/list") }),
+          this._callWs({ type: this._wsType("home_config/admin/get") }),
+          this._callWs({ type: this._wsType("info") }),
+          this._callWs({ type: this._wsType("remotes/list") }),
+          this._callWs({ type: this._wsType("ir_db/index") }),
+          this._callWs({ type: this._wsType("push/admin/config_get") }).catch(() => null),
+          this._callWs({ type: this._wsType("push/admin/devices_list") }).catch(() => null),
+          this._callWs({ type: this._wsType("push/admin/policy_get") }).catch(() => null),
         ]);
 
       this._accounts = (accRes && accRes.accounts) || [];
@@ -149,7 +179,7 @@ class HinaCompanionPanel extends HTMLElement {
         offline_delay_minutes: 15,
       };
     } catch (err) {
-      this._error = (err && err.message) || "Không thể tải dữ liệu Hina Companion.";
+      this._error = (err && err.message) || `Không thể tải dữ liệu ${this._brandTitle}.`;
     } finally {
       this._loading = false;
       this._render();
@@ -163,7 +193,7 @@ class HinaCompanionPanel extends HTMLElement {
     const noteEl = this.shadowRoot.getElementById("otp-note");
     const note = noteEl ? noteEl.value.trim() : "";
     try {
-      this._latestOtp = await this._callWs({ type: "hina_companion/auth/otp/create", note });
+      this._latestOtp = await this._callWs({ type: this._wsType("auth/otp/create"), note });
       this._status = "Đã tạo mã OTP ghép nối mới (hiệu lực 2 phút).";
       await this._refreshAll();
     } catch (err) {
@@ -174,7 +204,7 @@ class HinaCompanionPanel extends HTMLElement {
 
   async _revokeOtp(otpId) {
     try {
-      await this._callWs({ type: "hina_companion/auth/otp/revoke", otp_id: otpId });
+      await this._callWs({ type: this._wsType("auth/otp/revoke"), otp_id: otpId });
       this._status = "Đã hủy mã OTP.";
       await this._refreshAll();
     } catch (err) {
@@ -186,7 +216,7 @@ class HinaCompanionPanel extends HTMLElement {
   async _revokeSession(sessionId, revokeHaToken) {
     try {
       await this._callWs({
-        type: "hina_companion/auth/sessions/revoke",
+        type: this._wsType("auth/sessions/revoke"),
         session_id: sessionId,
         revoke_ha_token: !!revokeHaToken,
       });
@@ -218,7 +248,7 @@ class HinaCompanionPanel extends HTMLElement {
     try {
       if (this._editing && this._editing.account_id) {
         await this._callWs({
-          type: "hina_companion/auth/accounts/update",
+          type: this._wsType("auth/accounts/update"),
           account_id: this._editing.account_id,
           display_name: displayName,
           enabled,
@@ -229,7 +259,7 @@ class HinaCompanionPanel extends HTMLElement {
         const username = root.getElementById("acc-username").value.trim();
         const password = root.getElementById("acc-password").value;
         await this._callWs({
-          type: "hina_companion/auth/accounts/create",
+          type: this._wsType("auth/accounts/create"),
           username,
           display_name: displayName || username,
           password,
@@ -249,7 +279,7 @@ class HinaCompanionPanel extends HTMLElement {
   async _deleteAccount(accountId, username) {
     if (!confirm(`Xóa tài khoản "${username}" và toàn bộ phiên đang đăng nhập?`)) return;
     try {
-      await this._callWs({ type: "hina_companion/auth/accounts/delete", account_id: accountId });
+      await this._callWs({ type: this._wsType("auth/accounts/delete"), account_id: accountId });
       this._status = `Đã xóa tài khoản ${username}.`;
       await this._refreshAll();
     } catch (err) {
@@ -264,7 +294,7 @@ class HinaCompanionPanel extends HTMLElement {
     const newPassword = this.shadowRoot.getElementById("reset-new-pw").value;
     try {
       await this._callWs({
-        type: "hina_companion/auth/accounts/reset_password",
+        type: this._wsType("auth/accounts/reset_password"),
         account_id: this._resetTarget.account_id,
         new_password: newPassword,
       });
@@ -279,26 +309,31 @@ class HinaCompanionPanel extends HTMLElement {
 
   // ── Cloud Sync Profile & Home-Shared Config Actions ────────────────────────
 
-  async _inspectCloudProfile(userKey) {
+  async _inspectCloudProfile(userKey, appId = null) {
     if (!this._hass || !userKey) return;
+    const cleanApp = appId ? String(appId).trim() : "";
     try {
       const res = await this._callWs({
-        type: "hina_companion/profile/admin/get",
+        type: this._wsType("profile/admin/get"),
         user_key: userKey,
+        ...(cleanApp ? { app_id: cleanApp } : {}),
         include_payload: true,
       });
       if (!res?.exists) {
         this._showToast("Người dùng này chưa có Cloud Profile.", true);
         return;
       }
-      const meta = this._cloudProfiles.find((p) => p.user_key === userKey);
+      const meta = this._cloudProfiles.find(
+        (p) => p.user_key === userKey && (p.app_id || "") === cleanApp
+      );
       const label = meta?.display_name || meta?.username || userKey;
       const safeName = userKey.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const appSuffix = cleanApp ? `_${cleanApp.replace(/[^a-zA-Z0-9_-]/g, "_")}` : "";
       this._modal = {
         title: `Cloud Profile: ${label}`,
-        subtitle: `Key: ${userKey} • Rev ${res.revision ?? 0} • Device: ${res.device_name || "—"} • App: ${res.app_version || "—"} • Size: ${formatBytes(res.size_bytes)}`,
+        subtitle: `Key: ${userKey}${cleanApp ? ` • App: ${cleanApp}` : ""} • Rev ${res.revision ?? 0} • Device: ${res.device_name || "—"} • App Ver: ${res.app_version || "—"} • Size: ${formatBytes(res.size_bytes)}`,
         jsonText: JSON.stringify(res, null, 2),
-        downloadName: `hina_user_profile_${safeName}.json`,
+        downloadName: `hina_user_profile_${safeName}${appSuffix}.json`,
       };
       this._render();
     } catch (err) {
@@ -306,12 +341,14 @@ class HinaCompanionPanel extends HTMLElement {
     }
   }
 
-  async _downloadCloudProfile(userKey) {
+  async _downloadCloudProfile(userKey, appId = null) {
     if (!this._hass || !userKey) return;
+    const cleanApp = appId ? String(appId).trim() : "";
     try {
       const res = await this._callWs({
-        type: "hina_companion/profile/admin/get",
+        type: this._wsType("profile/admin/get"),
         user_key: userKey,
+        ...(cleanApp ? { app_id: cleanApp } : {}),
         include_payload: true,
       });
       if (!res?.exists) {
@@ -319,27 +356,31 @@ class HinaCompanionPanel extends HTMLElement {
         return;
       }
       const safeName = userKey.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const appSuffix = cleanApp ? `_${cleanApp.replace(/[^a-zA-Z0-9_-]/g, "_")}` : "";
       this._triggerDownload(
-        `hina_user_profile_${safeName}.json`,
+        `hina_user_profile_${safeName}${appSuffix}.json`,
         JSON.stringify(res, null, 2)
       );
-      this._showToast(`Đã tải xuống Cloud Profile (${userKey}).`);
+      this._showToast(`Đã tải xuống Cloud Profile (${userKey}${cleanApp ? ` / ${cleanApp}` : ""}).`);
     } catch (err) {
       this._showToast(`Tải xuống thất bại: ${err?.message || err}`, true);
     }
   }
 
-  async _deleteCloudProfile(userKey, label) {
+  async _deleteCloudProfile(userKey, label, appId = null) {
     if (!this._hass || !userKey) return;
-    if (!window.confirm(`Xóa Cloud Profile của "${label || userKey}" (${userKey})? Hành động này không thể hoàn tác.`)) {
+    const cleanApp = appId ? String(appId).trim() : "";
+    const scopeLabel = cleanApp ? `${userKey} / app: ${cleanApp}` : userKey;
+    if (!window.confirm(`Xóa Cloud Profile của "${label || userKey}" (${scopeLabel})? Hành động này không thể hoàn tác.`)) {
       return;
     }
     try {
       await this._callWs({
-        type: "hina_companion/profile/admin/delete",
+        type: this._wsType("profile/admin/delete"),
         user_key: userKey,
+        ...(cleanApp ? { app_id: cleanApp } : {}),
       });
-      this._showToast(`Đã xóa Cloud Profile của "${label || userKey}".`);
+      this._showToast(`Đã xóa Cloud Profile của "${label || userKey}"${cleanApp ? ` (${cleanApp})` : ""}.`);
       await this._refreshAll();
     } catch (err) {
       this._showToast(`Xóa Cloud Profile thất bại: ${err?.message || err}`, true);
@@ -349,7 +390,7 @@ class HinaCompanionPanel extends HTMLElement {
   async _inspectHomeConfig() {
     if (!this._hass) return;
     try {
-      const res = await this._callWs({ type: "hina_companion/home_config/admin/get" });
+      const res = await this._callWs({ type: this._wsType("home_config/admin/get") });
       this._homeConfig = res || this._homeConfig;
       this._modal = {
         title: "Home-Shared Cloud Config",
@@ -366,7 +407,7 @@ class HinaCompanionPanel extends HTMLElement {
   async _downloadHomeConfig() {
     if (!this._hass) return;
     try {
-      const res = await this._callWs({ type: "hina_companion/home_config/admin/get" });
+      const res = await this._callWs({ type: this._wsType("home_config/admin/get") });
       this._triggerDownload("hina_home_config.json", JSON.stringify(res, null, 2));
       this._showToast("Đã tải xuống Home-Shared Config.");
     } catch (err) {
@@ -380,7 +421,7 @@ class HinaCompanionPanel extends HTMLElement {
       return;
     }
     try {
-      await this._callWs({ type: "hina_companion/home_config/admin/reset" });
+      await this._callWs({ type: this._wsType("home_config/admin/reset") });
       this._showToast("Đã đặt lại Home-Shared Config.");
       await this._refreshAll();
     } catch (err) {
@@ -392,14 +433,14 @@ class HinaCompanionPanel extends HTMLElement {
     if (!this._hass) return;
     try {
       const res = await this._callWs({
-        type: "hina_companion/remotes/get",
+        type: this._wsType("remotes/get"),
         remote_id: remoteId,
       });
       this._modal = {
         title: `Remote: ${res.name || remoteId}`,
         subtitle: `ID: ${remoteId} • ${String(res.signal_type || "").toUpperCase()} • Category: ${res.category || "—"}`,
         jsonText: JSON.stringify(res, null, 2),
-        downloadName: `hina_companion_remote_${remoteId}.json`,
+        downloadName: `${this._domain}_remote_${remoteId}.json`,
       };
       this._render();
     } catch (err) {
@@ -418,7 +459,7 @@ class HinaCompanionPanel extends HTMLElement {
     }
     try {
       await this._callWs({
-        type: "hina_companion/remotes/delete",
+        type: this._wsType("remotes/delete"),
         remote_id: remoteId,
       });
       this._showToast(`Deleted remote "${name || remoteId}".`);
@@ -432,7 +473,7 @@ class HinaCompanionPanel extends HTMLElement {
     if (!this._hass) return;
     try {
       const response = await this._hass.fetchWithAuth(
-        `/api/hina_companion/ir_db/brands/${encodeURIComponent(brandId)}`
+        this._apiUrl(`ir_db/brands/${encodeURIComponent(brandId)}`)
       );
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
@@ -513,9 +554,13 @@ class HinaCompanionPanel extends HTMLElement {
       },
     };
     const perms = ed.permissions || {};
-    const profileByKey = new Map(
-      this._cloudProfiles.map((p) => [p.user_key, p])
-    );
+    const profileByKey = new Map();
+    for (const p of this._cloudProfiles) {
+      const existing = profileByKey.get(p.user_key);
+      if (!existing || (existing.app_id && !p.app_id)) {
+        profileByKey.set(p.user_key, p);
+      }
+    }
 
     return `
       <div class="card">
@@ -563,7 +608,7 @@ class HinaCompanionPanel extends HTMLElement {
             <div class="actions-cell">
               ${
                 prof
-                  ? `<button class="btn btn-secondary" data-action="inspect-cloud-profile" data-id="${escapeHtml(prof.user_key)}">Cloud Profile</button>`
+                  ? `<button class="btn btn-secondary" data-action="inspect-cloud-profile" data-id="${escapeHtml(prof.user_key)}" data-app-id="${escapeHtml(prof.app_id || "")}">Cloud Profile</button>`
                   : ""
               }
               <button class="btn btn-secondary" data-edit="${escapeHtml(a.account_id)}">Sửa</button>
@@ -820,7 +865,7 @@ class HinaCompanionPanel extends HTMLElement {
         <div class="card-header">
           <div>
             <h3>Capabilities</h3>
-            <p class="muted">Advertised modules returned by <code>hina_companion/info</code></p>
+            <p class="muted">Advertised modules returned by <code>${escapeHtml(this._domain)}/info</code></p>
           </div>
         </div>
         <div class="table-wrap">
@@ -852,6 +897,7 @@ class HinaCompanionPanel extends HTMLElement {
             <strong>${escapeHtml(p.display_name || p.user_key)}</strong>
             ${p.username ? `<span class="muted">(@${escapeHtml(p.username)})</span>` : ""}
             <span class="badge ${isFamily ? "badge-info" : "badge-ok"}">${isFamily ? "Family" : "Admin"}</span>
+            ${p.app_id ? `<span class="badge badge-muted">app: ${escapeHtml(p.app_id)}</span>` : ""}
             <br/><code class="muted">${escapeHtml(p.user_key)}</code>
           </td>
           <td>${escapeHtml(p.device_name || "—")}</td>
@@ -860,9 +906,9 @@ class HinaCompanionPanel extends HTMLElement {
           <td>${formatBytes(p.size_bytes)}</td>
           <td>${escapeHtml(formatTimestamp(p.updated_at))}</td>
           <td class="actions-cell">
-            <button class="btn btn-secondary" data-action="inspect-cloud-profile" data-id="${escapeHtml(p.user_key)}">Inspect</button>
-            <button class="btn btn-secondary" data-action="download-cloud-profile" data-id="${escapeHtml(p.user_key)}">Download</button>
-            <button class="btn btn-danger" data-action="delete-cloud-profile" data-id="${escapeHtml(p.user_key)}" data-name="${escapeHtml(p.display_name || p.username || p.user_key)}">Delete</button>
+            <button class="btn btn-secondary" data-action="inspect-cloud-profile" data-id="${escapeHtml(p.user_key)}" data-app-id="${escapeHtml(p.app_id || "")}">Inspect</button>
+            <button class="btn btn-secondary" data-action="download-cloud-profile" data-id="${escapeHtml(p.user_key)}" data-app-id="${escapeHtml(p.app_id || "")}">Download</button>
+            <button class="btn btn-danger" data-action="delete-cloud-profile" data-id="${escapeHtml(p.user_key)}" data-app-id="${escapeHtml(p.app_id || "")}" data-name="${escapeHtml(p.display_name || p.username || p.user_key)}">Delete</button>
           </td>
         </tr>
       `;
@@ -879,7 +925,7 @@ class HinaCompanionPanel extends HTMLElement {
         <div class="card-header">
           <div>
             <h3>User Cloud Profiles</h3>
-            <p class="muted">Tầng 1: giao diện, cảm biến tổng quan &amp; bật/tắt thông báo theo từng tài khoản (<code>.storage/hina_companion.user_profile.*</code>)</p>
+            <p class="muted">Tầng 1: giao diện, cảm biến tổng quan &amp; bật/tắt thông báo theo từng tài khoản (<code>.storage/${escapeHtml(this._domain)}.user_profile.*</code>)</p>
           </div>
           <span class="badge badge-info">${this._cloudProfiles.length} user(s)</span>
         </div>
@@ -910,7 +956,7 @@ class HinaCompanionPanel extends HTMLElement {
         <div class="card-header">
           <div>
             <h3>Home-Shared Config</h3>
-            <p class="muted">Tầng 2: phân loại/tuỳ biến thiết bị, cấu hình công tắc cảnh &amp; ngưỡng cảnh báo chia sẻ toàn nhà (<code>.storage/hina_companion.home_config</code> &amp; <code>.storage/hina_companion.device_thresholds</code>)</p>
+            <p class="muted">Tầng 2: phân loại/tuỳ biến thiết bị, cấu hình công tắc cảnh &amp; ngưỡng cảnh báo chia sẻ toàn nhà (<code>.storage/${escapeHtml(this._domain)}.home_config</code> &amp; <code>.storage/${escapeHtml(this._domain)}.device_thresholds</code>)</p>
           </div>
           <div class="actions-cell">
             <button class="btn btn-secondary" data-action="inspect-home-config">Inspect</button>
@@ -982,7 +1028,7 @@ class HinaCompanionPanel extends HTMLElement {
         <div class="card-header">
           <div>
             <h3>Virtual IR / RF Remotes</h3>
-            <p class="muted">Persistent remotes stored in <code>.storage/hina_companion.remotes</code></p>
+            <p class="muted">Persistent remotes stored in <code>.storage/${escapeHtml(this._domain)}.remotes</code></p>
           </div>
           <div class="toolbar">
             <input
@@ -1148,7 +1194,7 @@ class HinaCompanionPanel extends HTMLElement {
     this._render();
     try {
       const res = await this._callWs({
-        type: "hina_companion/push/admin/config_set",
+        type: this._wsType("push/admin/config_set"),
         service_account_json: raw,
       });
       this._pushConfig = res || null;
@@ -1169,7 +1215,7 @@ class HinaCompanionPanel extends HTMLElement {
     this._pushBusy = true;
     this._render();
     try {
-      await this._callWs({ type: "hina_companion/push/admin/config_clear" });
+      await this._callWs({ type: this._wsType("push/admin/config_clear") });
       this._pushConfig = { configured: false };
       this._showToast("Đã xóa cấu hình FCM.");
       await this._refreshAll();
@@ -1185,7 +1231,7 @@ class HinaCompanionPanel extends HTMLElement {
     if (!this._hass) return;
     try {
       const res = await this._callWs({
-        type: "hina_companion/push/test",
+        type: this._wsType("push/test"),
         device_id: deviceId,
       });
       if (res?.sent) {
@@ -1204,7 +1250,7 @@ class HinaCompanionPanel extends HTMLElement {
     if (!window.confirm(`Xóa thiết bị push "${name || deviceId}"?`)) return;
     try {
       await this._callWs({
-        type: "hina_companion/push/admin/device_delete",
+        type: this._wsType("push/admin/device_delete"),
         device_id: deviceId,
       });
       this._showToast(`Đã xóa thiết bị "${name || deviceId}".`);
@@ -1222,7 +1268,7 @@ class HinaCompanionPanel extends HTMLElement {
     let sentOk = false;
     try {
       const payload = {
-        type: "hina_companion/push/test",
+        type: this._wsType("push/test"),
         error_code: code,
       };
       if (alertGroup) {
@@ -1258,7 +1304,7 @@ class HinaCompanionPanel extends HTMLElement {
     this._render();
     try {
       const res = await this._callWs({
-        type: "hina_companion/push/admin/policy_set",
+        type: this._wsType("push/admin/policy_set"),
         group_scopes: this._pushPolicy.group_scopes || {},
         home_mandatory_groups: this._pushPolicy.home_mandatory_groups || {},
         offline_delay_minutes: Number(this._pushPolicy.offline_delay_minutes || 15),
@@ -1424,7 +1470,7 @@ class HinaCompanionPanel extends HTMLElement {
           </td>
           <td>
             <span class="badge ${d.enabled ? "badge-ok" : "badge-muted"}">${d.enabled ? "Bật" : "Tắt"}</span>
-            ${d.sora_account_id ? `<div class="muted">Family: ${escapeHtml(d.all_rooms ? "Toàn nhà" : `${(d.allowed_area_ids || []).length} phòng`)}</div>` : `<div class="muted">HA User</div>`}
+            ${(d.family_account_id || d.sora_account_id) ? `<div class="muted">Family: ${escapeHtml(d.all_rooms ? "Toàn nhà" : `${(d.allowed_area_ids || []).length} phòng`)}</div>` : `<div class="muted">HA User</div>`}
           </td>
           <td>${escapeHtml(grpCount)}/4 nhóm • ${escapeHtml(d.cooldown_seconds)}s</td>
           <td class="muted">
@@ -1524,7 +1570,7 @@ class HinaCompanionPanel extends HTMLElement {
         <div class="card-header">
           <div>
             <h3>Thiết bị đã đăng ký (${this._pushDevices.length})</h3>
-            <p class="muted">Quản lý các thiết bị Android đang nhận thông báo đẩy từ máy chủ này</p>
+            <p class="muted">Quản lý các thiết bị di động đang nhận thông báo đẩy từ máy chủ này</p>
           </div>
         </div>
         <div class="table-wrap">
@@ -1573,7 +1619,7 @@ class HinaCompanionPanel extends HTMLElement {
     if (!this.shadowRoot) return;
 
     const tabs = [
-      { id: "overview", label: "Hina Companion" },
+      { id: "overview", label: this._brandTitle },
       { id: "accounts", label: `Tài khoản (${this._accounts.length})` },
       { id: "otp", label: `Mã OTP (${this._otps.length})` },
       { id: "sessions", label: `Phiên (${this._sessions.length})` },
@@ -1585,7 +1631,7 @@ class HinaCompanionPanel extends HTMLElement {
 
     let bodyContent = "";
     if (this._loading && !this._info && this._accounts.length === 0) {
-      bodyContent = `<div class="card center muted">Đang tải dữ liệu Hina Companion…</div>`;
+      bodyContent = `<div class="card center muted">Đang tải dữ liệu ${escapeHtml(this._brandTitle)}…</div>`;
     } else if (this._tab === "accounts") {
       bodyContent = this._renderAccountsTab();
     } else if (this._tab === "otp") {
@@ -1893,8 +1939,8 @@ class HinaCompanionPanel extends HTMLElement {
               : ""
           }
           <div>
-            <h1 class="title">Hina Companion</h1>
-            <div class="subtitle">${escapeHtml(this._info?.home_name || "Quản trị Hina Companion & Thành viên gia đình")}</div>
+            <h1 class="title">${escapeHtml(this._brandTitle)}</h1>
+            <div class="subtitle">${escapeHtml(this._info?.home_name || `Quản trị ${this._brandTitle} & Thành viên gia đình`)}</div>
           </div>
         </div>
         <button class="btn btn-primary" id="btn-refresh" ${this._loading ? "disabled" : ""}>
@@ -2046,11 +2092,15 @@ class HinaCompanionPanel extends HTMLElement {
         } else if (action === "copy-signature" && this._info?.home_signature) {
           this._copyText(this._info.home_signature, "Home signature copied.");
         } else if (action === "inspect-cloud-profile") {
-          this._inspectCloudProfile(el.getAttribute("data-id"));
+          this._inspectCloudProfile(el.getAttribute("data-id"), el.getAttribute("data-app-id"));
         } else if (action === "download-cloud-profile") {
-          this._downloadCloudProfile(el.getAttribute("data-id"));
+          this._downloadCloudProfile(el.getAttribute("data-id"), el.getAttribute("data-app-id"));
         } else if (action === "delete-cloud-profile") {
-          this._deleteCloudProfile(el.getAttribute("data-id"), el.getAttribute("data-name"));
+          this._deleteCloudProfile(
+            el.getAttribute("data-id"),
+            el.getAttribute("data-name"),
+            el.getAttribute("data-app-id")
+          );
         } else if (action === "inspect-home-config") {
           this._inspectHomeConfig();
         } else if (action === "download-home-config") {

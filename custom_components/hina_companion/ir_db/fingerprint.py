@@ -1,4 +1,4 @@
-"""Multi-format IR waveform decoder, fingerprint extractor, and matcher for Sora Home."""
+"""Multi-format IR waveform decoder, fingerprint extractor, and matcher for Hina Companion."""
 
 from __future__ import annotations
 
@@ -329,7 +329,7 @@ def _score_fingerprint_pair(qfp: IrFingerprint, cfp: IrFingerprint) -> float:
 
 
 class IrDbFingerprintIndex:
-    """Inverted bucket index over Sora IR DB profile fingerprints."""
+    """Inverted bucket index over Hina Companion IR DB profile fingerprints."""
 
     def __init__(self, profiles: list[_IndexedProfile]) -> None:
         self._profiles = profiles

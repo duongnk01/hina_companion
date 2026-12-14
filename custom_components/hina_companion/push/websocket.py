@@ -1,4 +1,4 @@
-"""WebSocket API commands for Sora Home FCM push notifications."""
+"""WebSocket API commands for Hina Companion FCM push notifications."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from ..auth.store import AccountDisabledError, InvalidSoraTokenError, SoraAuthStoreManager
+from ..auth.store import AccountDisabledError, FamilyAuthStoreManager, InvalidFamilyTokenError
 from ..const import (
     DOMAIN,
     EVENT_THRESHOLDS_UPDATED,
@@ -101,12 +101,20 @@ def _get_push_deps(
     )
 
 
-def _get_auth_manager(hass: HomeAssistant) -> SoraAuthStoreManager | None:
+def _get_auth_manager(hass: HomeAssistant) -> FamilyAuthStoreManager | None:
     domain_data = hass.data.get(DOMAIN)
     if not isinstance(domain_data, dict):
         return None
     mgr = domain_data.get("auth_manager")
-    return mgr if isinstance(mgr, SoraAuthStoreManager) else None
+    return mgr if isinstance(mgr, FamilyAuthStoreManager) else None
+
+
+def _extract_family_token(msg: dict[str, Any]) -> str | None:
+    for key in ("family_token", "sora_token"):
+        val = msg.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
 
 
 def _get_history_store(hass: HomeAssistant) -> PushHistoryStoreManager | None:
@@ -128,16 +136,16 @@ def _get_control_failure_monitor(hass: HomeAssistant) -> ControlFailureMonitor |
 async def _resolve_history_caller_context(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
-    sora_token: Any,
+    family_token: Any,
 ) -> tuple[str | None, bool, bool, set[str], tuple[str, str] | None]:
     """Return `(user_key, is_admin, all_rooms, allowed_area_ids, error_tuple)`."""
-    if isinstance(sora_token, str) and sora_token.strip():
+    if isinstance(family_token, str) and family_token.strip():
         auth_mgr = _get_auth_manager(hass)
         if auth_mgr is None:
-            return None, False, False, set(), ("not_loaded", "Sora auth module is not loaded.")
+            return None, False, False, set(), ("not_loaded", "Family auth module is not loaded.")
         try:
-            me = await auth_mgr.async_get_me(sora_token.strip())
-        except (InvalidSoraTokenError, AccountDisabledError) as err:
+            me = await auth_mgr.async_get_me(family_token.strip())
+        except (InvalidFamilyTokenError, AccountDisabledError) as err:
             return None, False, False, set(), ("invalid_sora_token", str(err))
         acc = me.get("account") or {}
         account_id = acc.get("account_id")
@@ -169,16 +177,16 @@ async def _resolve_history_caller_context(
 async def _resolve_request_user_key(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
-    sora_token: Any,
+    family_token: Any,
 ) -> tuple[str | None, str | None]:
     """Resolve canonical user_key (`sora:<id>` or `ha:<id>`); returns `(user_key, error)`."""
-    if isinstance(sora_token, str) and sora_token.strip():
+    if isinstance(family_token, str) and family_token.strip():
         auth_mgr = _get_auth_manager(hass)
         if auth_mgr is None:
-            return None, "Sora auth module is not loaded."
+            return None, "Family auth module is not loaded."
         try:
-            me = await auth_mgr.async_get_me(sora_token.strip())
-        except (InvalidSoraTokenError, AccountDisabledError) as err:
+            me = await auth_mgr.async_get_me(family_token.strip())
+        except (InvalidFamilyTokenError, AccountDisabledError) as err:
             return None, str(err)
         account_id = (me.get("account") or {}).get("account_id")
         return build_push_user_key(None, str(account_id) if account_id else None), None
@@ -191,7 +199,7 @@ async def _resolve_request_user_key(
     {
         vol.Required("type"): WS_TYPE_PUSH_REGISTER,
         vol.Required("device_id"): str,
-        vol.Optional("device_name", default="Android Device"): str,
+        vol.Optional("device_name"): vol.Any(str, None),
         vol.Optional("app_version", default=""): str,
         vol.Optional("platform", default="android"): str,
         vol.Optional("fcm_token", default=""): str,
@@ -203,6 +211,7 @@ async def _resolve_request_user_key(
         vol.Optional("thresholds"): dict,
         vol.Optional("group_muted_until"): dict,
         vol.Optional("alert_type_muted_until"): dict,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -220,33 +229,33 @@ async def ws_push_register(
 
     user = getattr(connection, "user", None)
     ha_user_id = getattr(user, "id", None) if user is not None else None
-    sora_account_id: str | None = None
-    sora_session_id: str | None = None
+    family_account_id: str | None = None
+    family_session_id: str | None = None
     all_rooms = True
     allowed_area_ids: list[str] = []
 
-    sora_token = msg.get("sora_token")
-    if isinstance(sora_token, str) and sora_token.strip():
+    family_token = _extract_family_token(msg)
+    if family_token:
         auth_mgr = _get_auth_manager(hass)
         if auth_mgr is not None:
             try:
-                me = await auth_mgr.async_get_me(sora_token.strip())
+                me = await auth_mgr.async_get_me(family_token)
                 acc = me.get("account") or {}
-                sora_account_id = acc.get("account_id")
-                sora_session_id = me.get("session_id")
+                family_account_id = acc.get("account_id")
+                family_session_id = me.get("session_id")
                 perms = acc.get("permissions") or {}
                 all_rooms = bool(perms.get("all_rooms", True))
                 allowed_area_ids = [
                     str(a) for a in (perms.get("allowed_area_ids") or []) if isinstance(a, str)
                 ]
-            except (InvalidSoraTokenError, AccountDisabledError) as err:
+            except (InvalidFamilyTokenError, AccountDisabledError) as err:
                 connection.send_error(msg["id"], "invalid_sora_token", str(err))
                 return
 
     try:
         reg = await store.async_register_device(
             device_id=msg["device_id"],
-            device_name=msg.get("device_name", "Android Device"),
+            device_name=msg.get("device_name") or "",
             app_version=msg.get("app_version", ""),
             platform=msg.get("platform", "android"),
             fcm_token=msg.get("fcm_token", ""),
@@ -256,8 +265,8 @@ async def ws_push_register(
             cooldown_seconds=msg.get("cooldown_seconds", PUSH_DEFAULT_COOLDOWN_SECONDS),
             locale=msg.get("locale", "vi"),
             ha_user_id=ha_user_id,
-            sora_account_id=sora_account_id,
-            sora_session_id=sora_session_id,
+            sora_account_id=family_account_id,
+            sora_session_id=family_session_id,
             all_rooms=all_rooms,
             allowed_area_ids=allowed_area_ids,
             thresholds=PushThresholds.from_dict(msg.get("thresholds")),
@@ -588,6 +597,7 @@ def _resolve_device_key_area_id(hass: HomeAssistant, device_key: str) -> str | N
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_PUSH_THRESHOLDS_GET,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -605,18 +615,18 @@ async def ws_push_thresholds_get(
 
     all_rooms = True
     allowed_area_ids: set[str] = set()
-    sora_token = msg.get("sora_token")
-    if isinstance(sora_token, str) and sora_token.strip():
+    family_token = _extract_family_token(msg)
+    if family_token:
         auth_mgr = _get_auth_manager(hass)
         if auth_mgr is not None:
             try:
-                me = await auth_mgr.async_get_me(sora_token.strip())
+                me = await auth_mgr.async_get_me(family_token)
                 perms = (me.get("account") or {}).get("permissions") or {}
                 all_rooms = bool(perms.get("all_rooms", True))
                 allowed_area_ids = {
                     str(a) for a in (perms.get("allowed_area_ids") or []) if isinstance(a, str)
                 }
-            except (InvalidSoraTokenError, AccountDisabledError) as err:
+            except (InvalidFamilyTokenError, AccountDisabledError) as err:
                 connection.send_error(msg["id"], "invalid_sora_token", str(err))
                 return
 
@@ -637,6 +647,7 @@ async def ws_push_thresholds_get(
         vol.Required("type"): WS_TYPE_PUSH_THRESHOLDS_SET,
         vol.Optional("thresholds", default=dict): dict,
         vol.Optional("seed_only", default=False): bool,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -657,15 +668,15 @@ async def ws_push_thresholds_set(
         connection.send_error(msg["id"], "invalid_payload", "thresholds must be an object.")
         return
 
-    sora_token = msg.get("sora_token")
+    family_token = _extract_family_token(msg)
     all_rooms = True
     allowed_area_ids: set[str] = set()
-    if isinstance(sora_token, str) and sora_token.strip():
+    if family_token:
         auth_mgr = _get_auth_manager(hass)
         if auth_mgr is not None:
             try:
-                me = await auth_mgr.async_get_me(sora_token.strip())
-            except (InvalidSoraTokenError, AccountDisabledError) as err:
+                me = await auth_mgr.async_get_me(family_token)
+            except (InvalidFamilyTokenError, AccountDisabledError) as err:
                 connection.send_error(msg["id"], "invalid_sora_token", str(err))
                 return
             perms = (me.get("account") or {}).get("permissions") or {}
@@ -762,6 +773,7 @@ async def ws_push_admin_policy_set(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_PUSH_USER_PREFS_GET,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -771,14 +783,14 @@ async def ws_push_user_prefs_get(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return per-user push notification toggles stored on Sora Companion."""
+    """Return per-user push notification toggles stored on Hina Companion."""
     store, _, _ = _get_push_deps(hass)
     if store is None:
         connection.send_error(msg["id"], "not_loaded", "Push module is not loaded.")
         return
 
     user_key, auth_err = await _resolve_request_user_key(
-        hass, connection, msg.get("sora_token")
+        hass, connection, _extract_family_token(msg)
     )
     if auth_err is not None or user_key is None:
         connection.send_error(
@@ -807,6 +819,7 @@ async def ws_push_user_prefs_get(
         vol.Optional("group_muted_until"): dict,
         vol.Optional("alert_type_muted_until"): dict,
         vol.Optional("seed_only", default=False): bool,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -816,14 +829,14 @@ async def ws_push_user_prefs_set(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Persist per-user push notification preferences on Sora Companion and broadcast updates."""
+    """Persist per-user push notification preferences on Hina Companion and broadcast updates."""
     store, _, _ = _get_push_deps(hass)
     if store is None:
         connection.send_error(msg["id"], "not_loaded", "Push module is not loaded.")
         return
 
     user_key, auth_err = await _resolve_request_user_key(
-        hass, connection, msg.get("sora_token")
+        hass, connection, _extract_family_token(msg)
     )
     if auth_err is not None or user_key is None:
         connection.send_error(
@@ -896,6 +909,7 @@ async def ws_push_user_prefs_set(
         vol.Optional("alert_group"): vol.Any(str, None),
         vol.Optional("alert_type"): vol.Any(str, None),
         vol.Optional("unread_only", default=False): bool,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -913,7 +927,7 @@ async def ws_push_history_list(
         return
 
     user_key, is_admin, all_rooms, allowed_areas, auth_err = await _resolve_history_caller_context(
-        hass, connection, msg.get("sora_token")
+        hass, connection, _extract_family_token(msg)
     )
     if auth_err is not None or user_key is None:
         code, message = auth_err or ("invalid_sora_token", "Invalid credentials.")
@@ -941,6 +955,7 @@ async def ws_push_history_list(
         vol.Optional("event_ids", default=list): [str],
         vol.Optional("mark_all", default=False): bool,
         vol.Optional("is_read", default=True): bool,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -958,7 +973,7 @@ async def ws_push_history_mark_read(
         return
 
     user_key, is_admin, all_rooms, allowed_areas, auth_err = await _resolve_history_caller_context(
-        hass, connection, msg.get("sora_token")
+        hass, connection, _extract_family_token(msg)
     )
     if auth_err is not None or user_key is None:
         code, message = auth_err or ("invalid_sora_token", "Invalid credentials.")
@@ -989,6 +1004,7 @@ async def ws_push_history_mark_read(
         vol.Optional("clear_read", default=False): bool,
         vol.Optional("clear_all", default=False): bool,
         vol.Optional("dismiss_persistent", default=False): bool,
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -1006,7 +1022,7 @@ async def ws_push_history_delete(
         return
 
     user_key, is_admin, all_rooms, allowed_areas, auth_err = await _resolve_history_caller_context(
-        hass, connection, msg.get("sora_token")
+        hass, connection, _extract_family_token(msg)
     )
     if auth_err is not None or user_key is None:
         code, message = auth_err or ("invalid_sora_token", "Invalid credentials.")
@@ -1043,6 +1059,7 @@ async def ws_push_history_delete(
         vol.Optional("room_name", default=""): str,
         vol.Optional("failed_items"): list,
         vol.Optional("source_device_id"): vol.Any(str, None),
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -1052,17 +1069,18 @@ async def ws_push_report_control_failure(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Report a manual control failure from Sora Home app and push to the calling user."""
+    """Report a manual control failure from client app and push to the calling user."""
     store, _, engine = _get_push_deps(hass)
     if store is None or engine is None:
         connection.send_error(msg["id"], "not_loaded", "Push module is not loaded.")
         return
 
+    family_token = _extract_family_token(msg)
     user_key, auth_err = await _resolve_request_user_key(
-        hass, connection, msg.get("sora_token")
+        hass, connection, family_token
     )
     if auth_err is not None or user_key is None:
-        code = "invalid_sora_token" if msg.get("sora_token") else "unauthorized"
+        code = "invalid_sora_token" if family_token else "unauthorized"
         connection.send_error(msg["id"], code, auth_err or "Invalid credentials.")
         return
 
@@ -1101,6 +1119,7 @@ async def ws_push_report_control_failure(
         vol.Required("type"): WS_TYPE_PUSH_REGISTER_MANUAL_INTENT,
         vol.Required("entity_id"): str,
         vol.Optional("device_id"): vol.Any(str, None),
+        vol.Optional("family_token"): vol.Any(str, None),
         vol.Optional("sora_token"): vol.Any(str, None),
     }
 )
@@ -1121,11 +1140,12 @@ async def ws_push_register_manual_intent(
         connection.send_error(msg["id"], "invalid_payload", "entity_id must not be empty.")
         return
 
+    family_token = _extract_family_token(msg)
     user_key, auth_err = await _resolve_request_user_key(
-        hass, connection, msg.get("sora_token")
+        hass, connection, family_token
     )
     if auth_err is not None or user_key is None:
-        code = "invalid_sora_token" if msg.get("sora_token") else "unauthorized"
+        code = "invalid_sora_token" if family_token else "unauthorized"
         connection.send_error(msg["id"], code, auth_err or "Invalid credentials.")
         return
 

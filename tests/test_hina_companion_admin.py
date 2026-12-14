@@ -27,6 +27,7 @@ from custom_components.hina_companion.panel import (  # noqa: E402
 from custom_components.hina_companion.const import (  # noqa: E402
     DOMAIN,
     EVENT_USER_PUSH_PREFS_UPDATED,
+    PANEL_SIDEBAR_TITLE,
     PANEL_URL_PATH,
     PUSH_ERROR_CODE_TO_GROUP,
     PUSH_VALID_ERROR_CODES,
@@ -87,6 +88,10 @@ class TestHinaCompanionAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(panel_cfg["frontend_url_path"], PANEL_URL_PATH)
         self.assertEqual(panel_cfg["webcomponent_name"], "hina-companion-panel")
         self.assertTrue(panel_cfg["require_admin"])
+        self.assertEqual(
+            panel_cfg.get("config"),
+            {"domain": DOMAIN, "brand_title": PANEL_SIDEBAR_TITLE},
+        )
         self.assertRegex(
             panel_cfg["module_url"],
             r"^/api/hina_companion/panel\.js\?v=.+-[0-9a-f]{12}$",
@@ -106,11 +111,18 @@ class TestHinaCompanionAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status, 200)
         body = resp.body.decode("utf-8")
         self.assertIn("hina-companion-panel", body)
-        self.assertIn("hina_companion/profile/admin/list", body)
-        self.assertIn("hina_companion/home_config/admin/get", body)
-        self.assertNotIn("hina_companion/backup/list", body)
-        self.assertIn("hina_companion/remotes/list", body)
-        self.assertIn("hina_companion/ir_db/index", body)
+        self.assertIn("panel.config", body)
+        self.assertIn("cfg.domain", body)
+        self.assertIn("cfg.brand_title", body)
+        self.assertIn('_wsType("profile/admin/list")', body)
+        self.assertIn('_wsType("home_config/admin/get")', body)
+        self.assertNotIn("backup/list", body)
+        self.assertIn('_wsType("remotes/list")', body)
+        self.assertIn('_wsType("ir_db/index")', body)
+        self.assertIn("_apiUrl(", body)
+        self.assertNotIn("Sora Home", body)
+        self.assertNotIn("Sora Family", body)
+        self.assertNotIn("sora_scene_button", body)
         self.assertEqual(body.count("<tbody>${policyRows}</tbody>"), 1)
         self.assertIn('data-tab="push"', body)
         self.assertIn('data-action="push-test-alert"', body)
@@ -233,12 +245,18 @@ class TestHinaCompanionAdmin(unittest.IsolatedAsyncioTestCase):
                 data: dict[str, Any],
                 high_priority: bool = True,
                 ttl_seconds: int = 300,
+                platform: str = "android",
+                locale: str = "vi",
+                apns_title: str | None = None,
+                apns_body: str | None = None,
             ) -> FcmSendResult:
                 sent_calls.append(
                     {
                         "fcm_token": fcm_token,
                         "data": dict(data),
                         "high_priority": high_priority,
+                        "platform": platform,
+                        "locale": locale,
                     }
                 )
                 return FcmSendResult(
@@ -536,3 +554,14 @@ class TestHinaCompanionAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(del_acc["success"])
         await asyncio.sleep(0)
         self.assertIsNone(store.get_user_prefs(f"sora:{account_id}"))
+
+    async def test_info_advertises_phase2_capabilities(self) -> None:
+        """hina_companion/info advertises app_id_namespacing and apns_supported."""
+        info_resp = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/info"},
+        )
+        self.assertTrue(info_resp["success"])
+        caps = info_resp["result"]["capabilities"]
+        self.assertTrue(caps["cloud_sync"]["app_id_namespacing"])
+        self.assertTrue(caps["push"]["apns_supported"])

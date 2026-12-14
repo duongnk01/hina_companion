@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from ..const import (
+    APP_ID_PATTERN,
     CLOUD_SYNC_MAX_STRING_LEN,
     USER_KEY_PATTERN,
 )
@@ -146,28 +147,69 @@ class CloudSyncPayloadTooLargeError(ValueError):
 
 
 def user_key_to_safe_filename(user_key: str) -> str:
-    """Validate canonical user_key (`ha:<id>` or `sora:<id>`) and return filesystem-safe suffix."""
+    """Validate canonical user_key (`ha:<id>`, `family:<id>`, or `sora:<id>`) and return safe suffix."""
     if not isinstance(user_key, str):
         raise CloudSyncValidationError("user_key must be a string.")
     clean = user_key.strip()
     if not USER_KEY_PATTERN.fullmatch(clean):
         raise CloudSyncValidationError(
-            "Invalid user_key: must match ^(ha|sora):[a-zA-Z0-9_-]{1,96}$."
+            "Invalid user_key: must match ^(ha|family|sora):[a-zA-Z0-9_-]{1,96}$."
         )
     return clean.replace(":", "_", 1)
 
 
 def safe_filename_to_user_key(safe_name: str) -> str | None:
-    """Convert `.storage` suffix (`ha_<id>` or `sora_<id>`) back to canonical `user_key`."""
+    """Convert `.storage` suffix (`ha_<id>`, `family_<id>`, or `sora_<id>`) back to canonical `user_key`."""
     if not isinstance(safe_name, str):
         return None
     if safe_name.startswith("ha_"):
         candidate = f"ha:{safe_name[3:]}"
+    elif safe_name.startswith("family_"):
+        candidate = f"family:{safe_name[7:]}"
     elif safe_name.startswith("sora_"):
         candidate = f"sora:{safe_name[5:]}"
     else:
         return None
     return candidate if USER_KEY_PATTERN.fullmatch(candidate) else None
+
+
+def normalize_app_id(raw: Any) -> str | None:
+    """Validate optional `app_id` namespace (`^[a-z0-9][a-z0-9_-]{0,63}$`) or return None."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise CloudSyncValidationError("app_id must be a string or null.")
+    clean = raw.strip().lower()
+    if not clean:
+        return None
+    if not APP_ID_PATTERN.fullmatch(clean):
+        raise CloudSyncValidationError(
+            "Invalid app_id: must match ^[a-z0-9][a-z0-9_-]{0,63}$."
+        )
+    return clean
+
+
+def profile_storage_suffix(user_key: str, app_id: str | None = None) -> tuple[str, str | None]:
+    """Return `(storage_suffix, normalized_app_id)` keeping default un-namespaced suffix compatible."""
+    base = user_key_to_safe_filename(user_key)
+    clean_app = normalize_app_id(app_id)
+    if clean_app is None:
+        return base, None
+    return f"{base}.{clean_app}", clean_app
+
+
+def parse_profile_storage_suffix(safe_name: str) -> tuple[str, str | None] | None:
+    """Parse `.storage` profile suffix into `(canonical_user_key, optional_app_id)`."""
+    if not isinstance(safe_name, str) or not safe_name:
+        return None
+    if "." not in safe_name:
+        uk = safe_filename_to_user_key(safe_name)
+        return (uk, None) if uk is not None else None
+    user_part, app_part = safe_name.split(".", 1)
+    uk = safe_filename_to_user_key(user_part)
+    if uk is None or not APP_ID_PATTERN.fullmatch(app_part):
+        return None
+    return uk, app_part
 
 
 def validate_no_heavy_data(value: Any, path: str = "payload") -> None:
