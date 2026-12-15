@@ -80,6 +80,8 @@ class NotificationHistoryEntry:
                 self.alert_group = "safety"
             elif self.severity == "security":
                 self.alert_group = "security"
+            elif self.severity == "maintenance":
+                self.alert_group = "maintenance"
             elif self.severity == "system":
                 self.alert_group = "system"
             elif self.source == "automation":

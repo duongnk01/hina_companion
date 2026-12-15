@@ -31,6 +31,7 @@ from ..const import (
     PUSH_CONTROL_FAILURE_VALID_KINDS,
     PUSH_CONTROL_FAILURE_VALID_REASONS,
     PUSH_GROUP_ENVIRONMENT,
+    PUSH_GROUP_MAINTENANCE,
     PUSH_GROUP_SAFETY,
     PUSH_GROUP_SECURITY,
     PUSH_GROUP_SYSTEM,
@@ -42,6 +43,8 @@ from ..const import (
     PUSH_SCOPE_ROOM_SCOPED,
     PUSH_SOIL_MOISTURE_RECOVERY_HYSTERESIS,
     PUSH_SOIL_OVERWATERED_DELAY_MINUTES,
+    PUSH_VACUUM_CONSUMABLE_LOW_THRESHOLD,
+    PUSH_VACUUM_CONSUMABLE_RECOVERY_HYSTERESIS,
     PUSH_WATER_LEVEL_RECOVERY_HYSTERESIS,
     UNASSIGNED_AREA_ID,
 )
@@ -94,8 +97,34 @@ TAMPER_SWITCH_TOKENS = ("tamper_alarm", "tamper_alert", "anti_tamper")
 VIBRATION_TOKENS = ("vibration", "glass_break", "glassbreak", "shock")
 WATER_HEATER_FAULT_TOKENS = ("fault", "error", "overheat", "dry_burn", "alarm", "problem")
 VALVE_FAULT_TOKENS = ("jam", "stuck", "ket_van", "obstruction", "fault", "error", "problem")
-VACUUM_DOCK_TOKENS = ("dock", "base_station", "water_shortage", "dirty_water_full", "dust_bag_full")
-VACUUM_FAULT_TOKENS = ("problem", "error", "fault", "water_shortage", "dirty_water_full", "dust_bag_full")
+VACUUM_DOCK_TOKENS = ("dock", "base_station")
+VACUUM_FAULT_TOKENS = ("problem", "error", "fault")
+VACUUM_DOCK_WATER_SHORTAGE_TOKENS = (
+    "water_shortage",
+    "clean_water_empty",
+    "clean_water_tank",
+    "water_tank_empty",
+)
+VACUUM_DOCK_DIRTY_WATER_TOKENS = ("dirty_water_full", "dirty_water", "waste_water")
+VACUUM_DOCK_DUST_BAG_TOKENS = ("dust_bag_full", "dust_bag", "dustbin_full")
+VACUUM_DOCK_MAINTENANCE_ACTIVE_STATES = frozenset({"on", "problem", "active", "full", "empty"})
+VACUUM_CONSUMABLE_LIFE_MARKERS = (
+    "left",
+    "remaining",
+    "life",
+    "dirty",
+    "time",
+    "brush",
+    "filter",
+    "hepa",
+)
+VACUUM_CONSUMABLE_MAX_HOURS: dict[str, float] = {
+    "main_brush": 300.0,
+    "side_brush": 200.0,
+    "filter": 150.0,
+    "sensor": 30.0,
+    "mop": 100.0,
+}
 VACUUM_CLEAN_STATES = frozenset({"", "none", "no_error", "ok", "normal", "0", "unknown", "unavailable"})
 DOORBELL_TOKENS = ("doorbell", "door_bell", "chuong_cua", "chuong cua", "chuông cửa")
 CHIME_TOKENS = ("chime", "ding_dong", "dingdong", "loa_chuong", "loa chuông")
@@ -593,6 +622,24 @@ _TEST_ALERT_SAMPLES_VI: dict[str, dict[str, str]] = {
         "custom_title": "[TEST] Lỗi vận hành – Robot hút bụi",
         "custom_body": "[Thông báo thử nghiệm - Không phải cảnh báo thật] Kiểm tra cảnh báo lỗi robot hút bụi tại Phòng khách.",
     },
+    "vacuum_consumable": {
+        "device_name": "[Test] Robot hút bụi",
+        "room_name": "Phòng khách",
+        "metric_value": "10",
+        "metric_unit": "%",
+        "error_detail": "main_brush",
+        "custom_title": "[TEST] Nhắc vệ sinh / thay chổi chính – Robot hút bụi",
+        "custom_body": "[Thông báo thử nghiệm - Không phải cảnh báo thật] Tuổi thọ chổi chính của Robot hút bụi (Phòng khách) còn 10%.",
+    },
+    "vacuum_dock_maintenance": {
+        "device_name": "[Test] Robot hút bụi",
+        "room_name": "Phòng khách",
+        "metric_value": "",
+        "metric_unit": "",
+        "error_detail": "dirty_water_full",
+        "custom_title": "[TEST] Đầy bình nước bẩn – Trạm Robot hút bụi",
+        "custom_body": "[Thông báo thử nghiệm - Không phải cảnh báo thật] Bình nước bẩn tại trạm dock Robot hút bụi (Phòng khách) đã đầy, cần đổ.",
+    },
     "water_level_overflow": {
         "device_name": "[Test] Bồn nước Sân thượng",
         "room_name": "Sân thượng",
@@ -884,6 +931,24 @@ _TEST_ALERT_SAMPLES_EN: dict[str, dict[str, str]] = {
         "custom_title": "[TEST] Vacuum error – Robot Vacuum",
         "custom_body": "[Test notification only - Not a real alert] Testing robot vacuum error alert in Living Room.",
     },
+    "vacuum_consumable": {
+        "device_name": "[Test] Robot Vacuum",
+        "room_name": "Living Room",
+        "metric_value": "10",
+        "metric_unit": "%",
+        "error_detail": "main_brush",
+        "custom_title": "[TEST] Main brush maintenance – Robot Vacuum",
+        "custom_body": "[Test notification only - Not a real alert] Main brush life for Robot Vacuum (Living Room) is down to 10%.",
+    },
+    "vacuum_dock_maintenance": {
+        "device_name": "[Test] Robot Vacuum",
+        "room_name": "Living Room",
+        "metric_value": "",
+        "metric_unit": "",
+        "error_detail": "dirty_water_full",
+        "custom_title": "[TEST] Dirty water tank full – Robot Vacuum",
+        "custom_body": "[Test notification only - Not a real alert] Dirty water tank at Robot Vacuum dock (Living Room) is full and needs emptying.",
+    },
     "water_level_overflow": {
         "device_name": "[Test] Rooftop Water Tank",
         "room_name": "Rooftop",
@@ -969,8 +1034,53 @@ _GROUP_SEVERITY_MAP = {
     PUSH_GROUP_SAFETY: "critical",
     PUSH_GROUP_SECURITY: "security",
     PUSH_GROUP_ENVIRONMENT: "environment",
+    PUSH_GROUP_MAINTENANCE: "maintenance",
     PUSH_GROUP_SYSTEM: "system",
 }
+
+
+def _classify_vacuum_consumable_kind(eid_lower: str) -> str | None:
+    if "reset" in eid_lower:
+        return None
+    if not any(marker in eid_lower for marker in VACUUM_CONSUMABLE_LIFE_MARKERS):
+        return None
+    if "main_brush" in eid_lower:
+        return "main_brush"
+    if "side_brush" in eid_lower:
+        return "side_brush"
+    if "filter" in eid_lower or "hepa" in eid_lower:
+        return "filter"
+    if any(tok in eid_lower for tok in ("sensor_dirty", "sensor_left", "sensor_time")):
+        return "sensor"
+    if any(tok in eid_lower for tok in ("mop_left", "mop_pad_left", "mop_time_left")):
+        return "mop"
+    return None
+
+
+def _normalize_vacuum_consumable_percent(raw_val: float, unit: str, kind: str) -> float:
+    clean_unit = (unit or "").strip().lower()
+    max_hours = VACUUM_CONSUMABLE_MAX_HOURS.get(kind, 100.0)
+    if clean_unit == "%" or (not clean_unit and 0.0 <= raw_val <= 100.0):
+        pct = raw_val
+    elif clean_unit in {"h", "hr", "hrs", "hour", "hours"}:
+        pct = (raw_val / max_hours) * 100.0
+    elif clean_unit in {"s", "sec", "seconds"}:
+        pct = ((raw_val / 3600.0) / max_hours) * 100.0
+    elif clean_unit in {"min", "m", "minutes"}:
+        pct = ((raw_val / 60.0) / max_hours) * 100.0
+    else:
+        pct = raw_val
+    return max(0.0, min(100.0, pct))
+
+
+def _classify_vacuum_dock_maintenance_detail(eid_lower: str) -> str | None:
+    if any(tok in eid_lower for tok in VACUUM_DOCK_WATER_SHORTAGE_TOKENS):
+        return "water_shortage"
+    if any(tok in eid_lower for tok in VACUUM_DOCK_DIRTY_WATER_TOKENS):
+        return "dirty_water_full"
+    if any(tok in eid_lower for tok in VACUUM_DOCK_DUST_BAG_TOKENS):
+        return "dust_bag_full"
+    return None
 
 
 def _severity_for(group_or_code: str) -> str:
@@ -1142,6 +1252,8 @@ class PushAlertEngine:
         self._water_level_low_alerted: dict[tuple[str, str, str], str] = {}
         self._soil_low_alerted: dict[tuple[str, str, str], str] = {}
         self._soil_high_alerted: set[tuple[str, str, str]] = set()
+        # Vacuum consumable low-life hysteresis keyed by (reg_dev_id, ha_device_id, entity_id)
+        self._vacuum_consumable_low_alerted: set[tuple[str, str, str]] = set()
         # (registered_device_id, ha_device_id, entity_id) -> last notified firmware version token
         self._last_firmware_version_sent: dict[tuple[str, str, str], str] = {}
         # (user_key_or_bg, target_key, failure_kind) -> epoch_seconds
@@ -1188,6 +1300,7 @@ class PushAlertEngine:
         self._water_level_low_alerted.clear()
         self._soil_low_alerted.clear()
         self._soil_high_alerted.clear()
+        self._vacuum_consumable_low_alerted.clear()
         for cancel in list(self._offline_timers.values()):
             cancel()
         self._offline_timers.clear()
@@ -1301,6 +1414,8 @@ class PushAlertEngine:
                 self._soil_low_alerted.pop(key, None)
             for key in [k for k in self._soil_high_alerted if k[0] in dev_set]:
                 self._soil_high_alerted.discard(key)
+            for key in [k for k in self._vacuum_consumable_low_alerted if k[0] in dev_set]:
+                self._vacuum_consumable_low_alerted.discard(key)
             for cd_key in list(self._last_sent_at.keys()):
                 if cd_key[0] in dev_set:
                     self._last_sent_at.pop(cd_key, None)
@@ -2499,9 +2614,70 @@ class PushAlertEngine:
                 self._last_firmware_version_sent[fw_key] = version_token
             return
 
-        # 3. Vacuum error (MUST check BEFORE humidifier `water_empty`/`water_full`/`overload`)
+        # 3. Vacuum dock maintenance, consumable life & real error (MUST check BEFORE humidifier `water_empty`/`water_full`/`overload` & Step 15 `air_filter`)
         has_vacuum = self._device_has_domain(meta.device_id, "vacuum", meta.domain)
         if has_vacuum:
+            if meta.domain == "binary_sensor":
+                dock_maint_detail = _classify_vacuum_dock_maintenance_detail(eid_lower)
+                if dock_maint_detail is not None:
+                    if not self._can_deliver_alert(reg_dev, "vacuum_dock_maintenance", meta, area_allowed):
+                        return
+                    if (
+                        new_str in VACUUM_DOCK_MAINTENANCE_ACTIVE_STATES
+                        and old_str not in VACUUM_DOCK_MAINTENANCE_ACTIVE_STATES
+                    ):
+                        await self._dispatch_if_ready(
+                            reg_dev=reg_dev,
+                            error_code="vacuum_dock_maintenance",
+                            error_detail=dock_maint_detail,
+                            meta=meta,
+                            area_allowed=area_allowed,
+                            shared_event_id=_shared_event_id("vacuum_dock_maintenance"),
+                        )
+                    elif new_str in {"off", "ok", "normal"}:
+                        self._clear_cooldown(
+                            reg_dev.device_id,
+                            meta.device_id,
+                            meta.entity_id,
+                            "vacuum_dock_maintenance",
+                        )
+                    return
+
+            if meta.domain == "sensor":
+                consumable_kind = _classify_vacuum_consumable_kind(eid_lower)
+                if consumable_kind is not None:
+                    num_val = _parse_float(new_str)
+                    if num_val is not None:
+                        pct = _normalize_vacuum_consumable_percent(
+                            num_val,
+                            str(attrs.get("unit_of_measurement") or ""),
+                            consumable_kind,
+                        )
+                        cons_key = (reg_dev.device_id, meta.device_id, meta.entity_id)
+                        if pct >= PUSH_VACUUM_CONSUMABLE_RECOVERY_HYSTERESIS:
+                            self._vacuum_consumable_low_alerted.discard(cons_key)
+                            self._clear_cooldown(
+                                reg_dev.device_id,
+                                meta.device_id,
+                                meta.entity_id,
+                                "vacuum_consumable",
+                            )
+                        elif pct <= PUSH_VACUUM_CONSUMABLE_LOW_THRESHOLD:
+                            if cons_key not in self._vacuum_consumable_low_alerted:
+                                if self._can_deliver_alert(reg_dev, "vacuum_consumable", meta, area_allowed):
+                                    self._vacuum_consumable_low_alerted.add(cons_key)
+                                    await self._dispatch_if_ready(
+                                        reg_dev=reg_dev,
+                                        error_code="vacuum_consumable",
+                                        error_detail=consumable_kind,
+                                        meta=meta,
+                                        metric_value=str(int(round(pct))),
+                                        metric_unit="%",
+                                        area_allowed=area_allowed,
+                                        shared_event_id=_shared_event_id("vacuum_consumable"),
+                                    )
+                    return
+
             is_vac_main = meta.domain == "vacuum"
             is_vac_err_sensor = (
                 meta.domain == "sensor"

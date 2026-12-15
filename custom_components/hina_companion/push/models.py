@@ -17,9 +17,11 @@ from ..const import (
     PUSH_DEFAULT_OFFLINE_DELAY_MINUTES,
     PUSH_ERROR_CODE_TO_GROUP,
     PUSH_GROUP_ENVIRONMENT,
+    PUSH_GROUP_MAINTENANCE,
     PUSH_GROUP_SAFETY,
     PUSH_GROUP_SECURITY,
     PUSH_GROUP_SYSTEM,
+    PUSH_GROUPS_VERSION,
     PUSH_LEGACY_SAFETY_ERROR_CODES,
     PUSH_MANDATORY_GROUPS,
     PUSH_SCOPE_ROOM_SCOPED,
@@ -42,8 +44,25 @@ _GROUP_ALIASES: dict[str, str] = {
     "safety": PUSH_GROUP_SAFETY,
     "security": PUSH_GROUP_SECURITY,
     "environment": PUSH_GROUP_ENVIRONMENT,
+    "maintenance": PUSH_GROUP_MAINTENANCE,
+    "maintain": PUSH_GROUP_MAINTENANCE,
     "system": PUSH_GROUP_SYSTEM,
 }
+
+
+def _migrate_maintenance_group(
+    groups: list[str],
+    stored_groups_version: int,
+) -> tuple[list[str], bool]:
+    """Auto-enable `maintenance` once when upgrading from 4-group v1 if `environment` was on."""
+    if (
+        stored_groups_version < PUSH_GROUPS_VERSION
+        and PUSH_GROUP_ENVIRONMENT in groups
+        and PUSH_GROUP_MAINTENANCE not in groups
+    ):
+        group_set = set(groups) | {PUSH_GROUP_MAINTENANCE}
+        return [g for g in PUSH_ALERT_GROUPS if g in group_set], True
+    return groups, False
 
 
 class PushValidationError(ValueError):
@@ -547,6 +566,7 @@ class UserPushPreferences:
     device_muted_error_codes: dict[str, list[str]] = field(default_factory=dict)
     device_enabled_error_codes: dict[str, list[str]] = field(default_factory=dict)
     group_muted_until: dict[str, int] = field(default_factory=dict)
+    groups_version: int = PUSH_GROUPS_VERSION
     updated_at: int = 0
 
     @property
@@ -567,6 +587,9 @@ class UserPushPreferences:
             return cls()
         if "alert_groups" in data:
             groups = normalize_alert_groups(data.get("alert_groups"))
+            raw_ver = data.get("groups_version")
+            stored_ver = int(raw_ver) if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 1
+            groups, _ = _migrate_maintenance_group(groups, stored_ver)
         elif "alert_types" in data:
             groups = alert_groups_from_legacy_alert_types(data.get("alert_types"))
         else:
@@ -588,6 +611,7 @@ class UserPushPreferences:
             device_muted_error_codes=sanitize_device_error_codes_map(raw_muted),
             device_enabled_error_codes=sanitize_device_error_codes_map(raw_enabled),
             group_muted_until=sanitize_group_muted_until_map(raw_muted_until),
+            groups_version=PUSH_GROUPS_VERSION,
             updated_at=int(data.get("updated_at") or 0),
         )
 
@@ -602,6 +626,7 @@ class UserPushPreferences:
                 k: list(v) for k, v in self.device_enabled_error_codes.items()
             },
             "group_muted_until": dict(self.group_muted_until),
+            "groups_version": self.groups_version,
             "updated_at": self.updated_at,
         }
 
@@ -693,6 +718,7 @@ class RegisteredPushDevice:
     allowed_area_ids: list[str] = field(default_factory=list)
     thresholds: PushThresholds = field(default_factory=PushThresholds)
     group_muted_until: dict[str, int] = field(default_factory=dict)
+    groups_version: int = PUSH_GROUPS_VERSION
     registered_at: int = 0
     updated_at: int = 0
     last_push_at: int | None = None
@@ -710,6 +736,9 @@ class RegisteredPushDevice:
     def from_dict(cls, data: dict[str, Any]) -> RegisteredPushDevice:
         if "alert_groups" in data:
             groups = normalize_alert_groups(data.get("alert_groups"))
+            raw_ver = data.get("groups_version")
+            stored_ver = int(raw_ver) if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 1
+            groups, _ = _migrate_maintenance_group(groups, stored_ver)
         elif "alert_types" in data:
             groups = alert_groups_from_legacy_alert_types(data.get("alert_types"))
         else:
@@ -742,6 +771,7 @@ class RegisteredPushDevice:
             ],
             thresholds=PushThresholds.from_dict(data.get("thresholds")),
             group_muted_until=sanitize_group_muted_until_map(raw_muted_until),
+            groups_version=PUSH_GROUPS_VERSION,
             registered_at=int(data.get("registered_at") or 0),
             updated_at=int(data.get("updated_at") or 0),
             last_push_at=(
@@ -772,6 +802,7 @@ class RegisteredPushDevice:
             "allowed_area_ids": list(self.allowed_area_ids),
             "thresholds": self.thresholds.to_dict(),
             "group_muted_until": dict(self.group_muted_until),
+            "groups_version": self.groups_version,
             "registered_at": self.registered_at,
             "updated_at": self.updated_at,
             "last_push_at": self.last_push_at,

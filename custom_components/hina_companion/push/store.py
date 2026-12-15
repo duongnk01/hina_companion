@@ -15,6 +15,7 @@ from ..const import (
     PUSH_CONFIG_STORAGE_KEY,
     PUSH_DEVICES_STORAGE_KEY,
     PUSH_GROUP_SAFETY,
+    PUSH_GROUPS_VERSION,
     PUSH_MANDATORY_GROUPS,
     PUSH_STORAGE_VERSION,
     PUSH_USER_PREFS_STORAGE_KEY,
@@ -86,23 +87,37 @@ class PushStoreManager:
 
             raw_devs = await self._devices_store.async_load()
             loaded: dict[str, RegisteredPushDevice] = {}
+            devs_migrated = False
             if isinstance(raw_devs, dict):
                 items = raw_devs.get("devices")
                 if isinstance(items, dict):
                     for dev_id, entry in items.items():
                         if isinstance(entry, dict):
+                            raw_ver = entry.get("groups_version")
+                            stored_ver = int(raw_ver) if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 1
+                            if stored_ver < PUSH_GROUPS_VERSION:
+                                devs_migrated = True
                             loaded[dev_id] = RegisteredPushDevice.from_dict(entry)
             self._devices = loaded
+            if devs_migrated:
+                await self._async_save_devices_locked()
 
             raw_user_prefs = await self._user_prefs_store.async_load()
             loaded_prefs: dict[str, UserPushPreferences] = {}
+            prefs_migrated = False
             if isinstance(raw_user_prefs, dict):
                 users = raw_user_prefs.get("users")
                 if isinstance(users, dict):
                     for user_key, entry in users.items():
                         if isinstance(user_key, str) and isinstance(entry, dict):
+                            raw_ver = entry.get("groups_version")
+                            stored_ver = int(raw_ver) if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 1
+                            if stored_ver < PUSH_GROUPS_VERSION:
+                                prefs_migrated = True
                             loaded_prefs[user_key] = UserPushPreferences.from_dict(entry)
             self._user_prefs = loaded_prefs
+            if prefs_migrated:
+                await self._async_save_user_prefs_locked()
 
     @property
     def is_fcm_configured(self) -> bool:
@@ -306,6 +321,7 @@ class PushStoreManager:
                 allowed_area_ids=list(allowed_area_ids or []),
                 thresholds=thresholds or PushThresholds(),
                 group_muted_until=sanitize_group_muted_until_map(raw_muted_until),
+                groups_version=PUSH_GROUPS_VERSION,
                 registered_at=existing.registered_at if existing else now,
                 updated_at=now,
                 last_push_at=existing.last_push_at if existing else None,
@@ -511,6 +527,7 @@ class PushStoreManager:
                 device_muted_error_codes=next_muted,
                 device_enabled_error_codes=next_enabled,
                 group_muted_until=next_muted_until,
+                groups_version=PUSH_GROUPS_VERSION,
                 updated_at=now,
             )
             self._user_prefs[user_key] = prefs
