@@ -1310,7 +1310,7 @@ class HinaCompanionPanel extends HTMLElement {
         offline_delay_minutes: Number(this._pushPolicy.offline_delay_minutes || 15),
       });
       this._pushPolicy = res || this._pushPolicy;
-      this._showToast("Đã lưu chính sách 4 nhóm Push toàn nhà.");
+      this._showToast("Đã lưu chính sách 5 nhóm Push toàn nhà.");
     } catch (err) {
       this._showToast(`Lưu chính sách thất bại: ${err?.message || err}`, true);
     } finally {
@@ -1327,6 +1327,7 @@ class HinaCompanionPanel extends HTMLElement {
         safety: "all_users",
         security: "room_scoped",
         environment: "room_scoped",
+        maintenance: "room_scoped",
         system: "room_scoped",
       },
       home_mandatory_groups: { safety: true },
@@ -1371,18 +1372,28 @@ class HinaCompanionPanel extends HTMLElement {
       {
         key: "environment",
         label: "Môi trường",
-        desc: "Giám sát chất lượng không gian sống và nhắc bảo trì",
+        desc: "Giám sát nhiệt độ, độ ẩm và chất lượng không gian sống",
         mandatory: false,
         codes: [
           ["temp", "Nhiệt độ vượt ngưỡng"],
           ["humidity", "Độ ẩm bất thường"],
           ["air_quality", "Chất lượng không khí (PM2.5)"],
-          ["air_filter", "Nhắc thay lõi lọc không khí"],
-          ["water_full", "Đổ nước máy hút ẩm"],
-          ["water_empty", "Châm nước máy tạo ẩm"],
           ["water_level_low", "Mực nước thấp / Cạn bồn"],
           ["soil_moisture_low", "Đất khô / Cần tưới"],
           ["soil_moisture_high", "Đất quá ẩm / Nguy cơ úng"],
+        ],
+      },
+      {
+        key: "maintenance",
+        label: "Bảo trì",
+        desc: "Nhắc nhở thay lõi lọc, nạp/xả nước và vệ sinh phụ kiện định kỳ",
+        mandatory: false,
+        codes: [
+          ["air_filter", "Nhắc thay lõi lọc không khí"],
+          ["water_full", "Đổ nước máy hút ẩm"],
+          ["water_empty", "Châm nước máy tạo ẩm"],
+          ["vacuum_consumable", "Robot hút bụi: Vệ sinh / thay chổi & phụ kiện"],
+          ["vacuum_dock_maintenance", "Robot hút bụi: Bảo trì trạm dock (nước / túi rác)"],
         ],
       },
       {
@@ -1461,7 +1472,7 @@ class HinaCompanionPanel extends HTMLElement {
       .map((d) => {
         const grpCount = Array.isArray(d.alert_groups)
           ? d.alert_groups.length
-          : 4;
+          : 5;
         return `
         <tr>
           <td>
@@ -1472,7 +1483,7 @@ class HinaCompanionPanel extends HTMLElement {
             <span class="badge ${d.enabled ? "badge-ok" : "badge-muted"}">${d.enabled ? "Bật" : "Tắt"}</span>
             ${(d.family_account_id || d.sora_account_id) ? `<div class="muted">Family: ${escapeHtml(d.all_rooms ? "Toàn nhà" : `${(d.allowed_area_ids || []).length} phòng`)}</div>` : `<div class="muted">HA User</div>`}
           </td>
-          <td>${escapeHtml(grpCount)}/4 nhóm • ${escapeHtml(d.cooldown_seconds)}s</td>
+          <td>${escapeHtml(grpCount)}/5 nhóm • ${escapeHtml(d.cooldown_seconds)}s</td>
           <td class="muted">
             <div>Token: <code>${escapeHtml(d.fcm_token_masked || "***")}</code></div>
             <div>Lần cuối: ${escapeHtml(formatTimestamp(d.last_push_at))}</div>

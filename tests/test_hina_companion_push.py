@@ -1639,7 +1639,7 @@ class HinaCompanionPushTests(unittest.TestCase):
                 platform="android",
                 fcm_token="tok_admin_v2",
                 enabled=True,
-                alert_groups=["safety", "security", "environment", "system"],
+                alert_groups=["safety", "security", "environment", "maintenance", "system"],
                 cooldown_seconds=0,
                 all_rooms=True,
                 thresholds=PushThresholds(device_enabled_error_codes={}),
@@ -1682,7 +1682,7 @@ class HinaCompanionPushTests(unittest.TestCase):
             self.assertEqual(len(self.fcm.sent_messages), 1)
             self.assertEqual(self.fcm.sent_messages[0]["data"]["error_detail"], "presence")
 
-            # 2) Vacuum dock water_shortage -> vacuum_error (NOT water_empty), humidifier % ignored, binary water_empty fires
+            # 2) Vacuum dock water_shortage -> vacuum_dock_maintenance (maintenance group, NOT water_empty or vacuum_error), humidifier % ignored, binary water_empty fires
             self.fcm.sent_messages.clear()
             await self.engine.async_evaluate_state_change(
                 "binary_sensor.roborock_dock_water_shortage",
@@ -1700,8 +1700,10 @@ class HinaCompanionPushTests(unittest.TestCase):
                 State("binary_sensor.bedroom_humidifier_water_empty", "on"),
             )
             codes = [m["data"]["error_code"] for m in self.fcm.sent_messages]
-            self.assertEqual(codes, ["vacuum_error", "water_empty"])
-            self.assertEqual(self.fcm.sent_messages[0]["data"]["error_detail"], "dock_error")
+            self.assertEqual(codes, ["vacuum_dock_maintenance", "water_empty"])
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["alert_group"], "maintenance")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["error_detail"], "water_shortage")
+            self.assertEqual(self.fcm.sent_messages[1]["data"]["alert_group"], "maintenance")
 
             # 3) Water heater overheat & valve jammed
             self.fcm.sent_messages.clear()
@@ -2879,6 +2881,214 @@ class HinaCompanionPushTests(unittest.TestCase):
             sent = self.fcm.sent_messages[0]
             self.assertEqual(sent["platform"], "ios")
             self.assertEqual(sent["locale"], "en")
+
+        asyncio.run(_run())
+
+    def test_maintenance_group_vacuum_consumables_dock_and_migration(self) -> None:
+        """Verify maintenance group mapping, 4->5 migration, vacuum consumables/dock reminders, and test push."""
+        from custom_components.hina_companion.const import PUSH_ALERT_GROUPS, PUSH_GROUPS_VERSION
+        from custom_components.hina_companion.push.models import (
+            RegisteredPushDevice,
+            UserPushPreferences,
+            error_code_to_group,
+        )
+
+        self.assertIn("maintenance", PUSH_ALERT_GROUPS)
+        self.assertEqual(error_code_to_group("maintain"), "maintenance")
+        for code in (
+            "air_filter",
+            "water_full",
+            "water_empty",
+            "vacuum_consumable",
+            "vacuum_dock_maintenance",
+        ):
+            self.assertEqual(error_code_to_group(code), "maintenance")
+
+        # 4 -> 5 migration cases
+        migrated_on = UserPushPreferences.from_dict({"alert_groups": ["safety", "environment"]})
+        self.assertEqual(migrated_on.alert_groups, ["safety", "environment", "maintenance"])
+        self.assertEqual(migrated_on.groups_version, PUSH_GROUPS_VERSION)
+
+        migrated_off = UserPushPreferences.from_dict({"alert_groups": ["safety", "system"]})
+        self.assertEqual(migrated_off.alert_groups, ["safety", "system"])
+
+        kept_disabled = UserPushPreferences.from_dict(
+            {"alert_groups": ["safety", "environment"], "groups_version": PUSH_GROUPS_VERSION}
+        )
+        self.assertEqual(kept_disabled.alert_groups, ["safety", "environment"])
+
+        dev_migrated = RegisteredPushDevice.from_dict(
+            {
+                "device_id": "dev_mig",
+                "fcm_token": "tok_mig_1234",
+                "alert_groups": ["safety", "environment"],
+            }
+        )
+        self.assertEqual(dev_migrated.alert_groups, ["safety", "environment", "maintenance"])
+
+        async def _run() -> None:
+            await self.store.async_load()
+            cfg = FcmServiceAccountConfig.from_service_account_json(VALID_SA_JSON, now_ms=1000)
+            await self.store.async_set_config(cfg, verified_at=1000)
+
+            dev_reg = dr.async_get(self.hass)
+            ent_reg = er.async_get(self.hass)
+            dev_reg.devices["dev_vac_maint"] = dr.DeviceEntry(
+                "dev_vac_maint", {(DOMAIN, "vac_maint")}, name="Roborock S8", area_id="living_room"
+            )
+            ent_reg.async_get_or_create(
+                "vacuum", DOMAIN, "vac_main", device_id="dev_vac_maint",
+                suggested_entity_id="vacuum.s8", area_id="living_room",
+            )
+            ent_reg.async_get_or_create(
+                "sensor", DOMAIN, "vac_main_brush", device_id="dev_vac_maint",
+                suggested_entity_id="sensor.s8_main_brush_left", area_id="living_room",
+            )
+            ent_reg.async_get_or_create(
+                "sensor", DOMAIN, "vac_side_brush", device_id="dev_vac_maint",
+                suggested_entity_id="sensor.s8_side_brush_left", area_id="living_room",
+            )
+            ent_reg.async_get_or_create(
+                "sensor", DOMAIN, "vac_filter", device_id="dev_vac_maint",
+                suggested_entity_id="sensor.s8_filter_remaining", area_id="living_room",
+            )
+            ent_reg.async_get_or_create(
+                "binary_sensor", DOMAIN, "vac_dirty", device_id="dev_vac_maint",
+                suggested_entity_id="binary_sensor.s8_dirty_water_full", area_id="living_room",
+            )
+            ent_reg.async_get_or_create(
+                "binary_sensor", DOMAIN, "vac_dust_bag", device_id="dev_vac_maint",
+                suggested_entity_id="binary_sensor.s8_dust_bag_full", area_id="living_room",
+            )
+            ent_reg.async_get_or_create(
+                "binary_sensor", DOMAIN, "vac_dock_err", device_id="dev_vac_maint",
+                suggested_entity_id="binary_sensor.s8_dock_problem", area_id="living_room",
+                device_class="problem",
+            )
+
+            await self.store.async_register_device(
+                device_id="admin_maint",
+                device_name="Admin Phone",
+                app_version="2.40.0",
+                platform="android",
+                fcm_token="tok_admin_maint",
+                enabled=True,
+                alert_groups=["safety", "security", "environment", "maintenance", "system"],
+                cooldown_seconds=0,
+                all_rooms=True,
+            )
+
+            # 1) Main brush <= 15% + hysteresis >= 25%
+            await self.engine.async_evaluate_state_change(
+                "sensor.s8_main_brush_left",
+                State("sensor.s8_main_brush_left", "18", {"unit_of_measurement": "%"}),
+                State("sensor.s8_main_brush_left", "12", {"unit_of_measurement": "%"}),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 1)
+            msg = self.fcm.sent_messages[0]["data"]
+            self.assertEqual(msg["alert_group"], "maintenance")
+            self.assertEqual(msg["error_code"], "vacuum_consumable")
+            self.assertEqual(msg["error_detail"], "main_brush")
+            self.assertEqual(msg["metric_value"], "12")
+            self.assertEqual(msg["severity"], "maintenance")
+
+            # Stays below recovery (20% < 25%) -> does not re-fire
+            await self.engine.async_evaluate_state_change(
+                "sensor.s8_main_brush_left",
+                State("sensor.s8_main_brush_left", "12", {"unit_of_measurement": "%"}),
+                State("sensor.s8_main_brush_left", "10", {"unit_of_measurement": "%"}),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 1)
+
+            # Recovers >= 25%, then drops again -> fires again
+            await self.engine.async_evaluate_state_change(
+                "sensor.s8_main_brush_left",
+                State("sensor.s8_main_brush_left", "10", {"unit_of_measurement": "%"}),
+                State("sensor.s8_main_brush_left", "100", {"unit_of_measurement": "%"}),
+            )
+            await self.engine.async_evaluate_state_change(
+                "sensor.s8_main_brush_left",
+                State("sensor.s8_main_brush_left", "100", {"unit_of_measurement": "%"}),
+                State("sensor.s8_main_brush_left", "14", {"unit_of_measurement": "%"}),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 2)
+
+            # 2) Side brush in hours (20h / 200h = 10%) & vacuum filter_remaining -> vacuum_consumable (NOT air_filter)
+            self.fcm.sent_messages.clear()
+            await self.engine.async_evaluate_state_change(
+                "sensor.s8_side_brush_left",
+                State("sensor.s8_side_brush_left", "40", {"unit_of_measurement": "h"}),
+                State("sensor.s8_side_brush_left", "20", {"unit_of_measurement": "h"}),
+            )
+            await self.engine.async_evaluate_state_change(
+                "sensor.s8_filter_remaining",
+                State("sensor.s8_filter_remaining", "20", {"unit_of_measurement": "%"}),
+                State("sensor.s8_filter_remaining", "10", {"unit_of_measurement": "%"}),
+            )
+            self.assertEqual(
+                [(m["data"]["error_code"], m["data"]["error_detail"], m["data"]["metric_value"]) for m in self.fcm.sent_messages],
+                [
+                    ("vacuum_consumable", "side_brush", "10"),
+                    ("vacuum_consumable", "filter", "10"),
+                ],
+            )
+
+            # 3) Dock maintenance vs real dock/robot error
+            self.fcm.sent_messages.clear()
+            await self.engine.async_evaluate_state_change(
+                "binary_sensor.s8_dirty_water_full",
+                State("binary_sensor.s8_dirty_water_full", "off"),
+                State("binary_sensor.s8_dirty_water_full", "on"),
+            )
+            await self.engine.async_evaluate_state_change(
+                "binary_sensor.s8_dust_bag_full",
+                State("binary_sensor.s8_dust_bag_full", "off"),
+                State("binary_sensor.s8_dust_bag_full", "on"),
+            )
+            await self.engine.async_evaluate_state_change(
+                "binary_sensor.s8_dock_problem",
+                State("binary_sensor.s8_dock_problem", "off", {"device_class": "problem"}),
+                State("binary_sensor.s8_dock_problem", "on", {"device_class": "problem"}),
+            )
+            await self.engine.async_evaluate_state_change(
+                "vacuum.s8",
+                State("vacuum.s8", "docked"),
+                State("vacuum.s8", "error", {"error": "wheel_stuck"}),
+            )
+            self.assertEqual(
+                [(m["data"]["alert_group"], m["data"]["error_code"], m["data"]["error_detail"]) for m in self.fcm.sent_messages],
+                [
+                    ("maintenance", "vacuum_dock_maintenance", "dirty_water_full"),
+                    ("maintenance", "vacuum_dock_maintenance", "dust_bag_full"),
+                    ("system", "vacuum_error", "dock_error"),
+                    ("system", "vacuum_error", "robot_error"),
+                ],
+            )
+
+            # 4) ws_push_test for both new codes
+            self.fcm.sent_messages.clear()
+            res_cons = await dispatch_ws(
+                self.hass,
+                {
+                    "id": 2001,
+                    "type": f"{DOMAIN}/push/test",
+                    "device_id": "admin_maint",
+                    "error_code": "vacuum_consumable",
+                },
+            )
+            self.assertTrue(res_cons["success"])
+            self.assertEqual(res_cons["result"]["alert_group"], "maintenance")
+            res_dock = await dispatch_ws(
+                self.hass,
+                {
+                    "id": 2002,
+                    "type": f"{DOMAIN}/push/test",
+                    "device_id": "admin_maint",
+                    "error_code": "vacuum_dock_maintenance",
+                },
+            )
+            self.assertTrue(res_dock["success"])
+            self.assertEqual(res_dock["result"]["alert_group"], "maintenance")
 
         asyncio.run(_run())
 
