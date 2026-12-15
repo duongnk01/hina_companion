@@ -172,6 +172,7 @@ class HinaCompanionPanel extends HTMLElement {
           safety: "all_users",
           security: "room_scoped",
           environment: "room_scoped",
+          maintenance: "room_scoped",
           system: "room_scoped",
         },
         home_mandatory_groups: { safety: true },
@@ -1544,7 +1545,7 @@ class HinaCompanionPanel extends HTMLElement {
       <div class="card">
         <div class="card-header">
           <div>
-            <h3>Chính sách 4 Nhóm Push (Toàn nhà)</h3>
+            <h3>Chính sách 5 Nhóm Push (Toàn nhà)</h3>
             <p class="muted">Quy định phạm vi gửi theo từng nhóm chức năng, bật/tắt bắt buộc nhóm An toàn và độ trễ xác nhận thiết bị ngoại tuyến.</p>
           </div>
           <button class="btn btn-primary" data-action="push-save-policy" ${this._pushBusy ? "disabled" : ""}>Lưu chính sách</button>
