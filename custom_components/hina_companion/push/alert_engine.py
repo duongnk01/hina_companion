@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 import logging
 import math
@@ -1518,6 +1518,19 @@ class PushAlertEngine:
                     pass
             return True, True, ()
         return True, reg_dev.all_rooms, tuple(reg_dev.allowed_area_ids)
+
+    def _resolve_bound_tracker_account(self, entity_id: str) -> Any | None:
+        """Resolve the FamilyAccount bound to a `device_tracker.*` entity, if any."""
+        domain_data = (
+            self._hass.data.get(DOMAIN)
+            if isinstance(getattr(self._hass, "data", None), dict)
+            else None
+        )
+        auth_mgr = domain_data.get("auth_manager") if isinstance(domain_data, dict) else None
+        finder = getattr(auth_mgr, "find_account_by_tracker_entity", None)
+        if callable(finder):
+            return finder(entity_id)
+        return None
 
     def _check_area_allowed(
         self,
@@ -3052,17 +3065,52 @@ class PushAlertEngine:
         if meta.domain == "device_tracker" or is_ble_tracker_sensor:
             if old_state is None or not old_str or new_str == old_str:
                 return
+            bound_account = (
+                self._resolve_bound_tracker_account(meta.entity_id)
+                if meta.domain == "device_tracker"
+                else None
+            )
+            is_member_presence = bool(
+                bound_account is not None
+                and getattr(bound_account, "enabled", False)
+                and getattr(bound_account, "notify_presence", True)
+            )
+            if is_member_presence and old_str in {"unknown", "unavailable"}:
+                return
+            bound_account_id = (
+                str(getattr(bound_account, "account_id", "") or "").strip()
+                if is_member_presence
+                else ""
+            )
+            if (
+                bound_account_id
+                and reg_dev.sora_account_id
+                and reg_dev.sora_account_id == bound_account_id
+            ):
+                return
             if not self._can_deliver_alert(reg_dev, "tracker_zone", meta, area_allowed):
                 return
             cfg = self._resolve_device_threshold(
                 reg_dev, "tracker_zone", meta.device_id, meta.entity_id
             )
-            arrive_home = bool(cfg.get("arrive_home", False))
-            leave_home = bool(cfg.get("leave_home", False))
+            arrive_home = bool(cfg.get("arrive_home", False)) or is_member_presence
+            leave_home = bool(cfg.get("leave_home", False)) or is_member_presence
             other_zone = bool(cfg.get("other_zone", False))
             theft_guard = bool(cfg.get("theft_guard", False))
             if not (arrive_home or leave_home or other_zone or theft_guard):
                 return
+
+            member_name = ""
+            if is_member_presence:
+                member_name = (
+                    str(getattr(bound_account, "display_name", "") or "").strip()
+                    or str(getattr(bound_account, "username", "") or "").strip()
+                )
+            dispatch_meta = (
+                replace(meta, device_name=member_name)
+                if (is_member_presence and member_name)
+                else meta
+            )
 
             raw_new_state = str(getattr(new_state, "state", "") or "").strip()
             was_home = (
@@ -3080,8 +3128,8 @@ class PushAlertEngine:
                     await self._dispatch_if_ready(
                         reg_dev=reg_dev,
                         error_code="tracker_zone",
-                        error_detail="arrive_home",
-                        meta=meta,
+                        error_detail="member_arrive_home" if is_member_presence else "arrive_home",
+                        meta=dispatch_meta,
                         metric_value=raw_new_state,
                         area_allowed=area_allowed,
                         shared_event_id=_shared_event_id("tracker_zone"),
@@ -3101,11 +3149,15 @@ class PushAlertEngine:
                     )
                     return
                 if leave_home:
+                    if is_member_presence:
+                        self._clear_cooldown(
+                            reg_dev.device_id, meta.device_id, meta.entity_id, "tracker_zone"
+                        )
                     await self._dispatch_if_ready(
                         reg_dev=reg_dev,
                         error_code="tracker_zone",
-                        error_detail="leave_home",
-                        meta=meta,
+                        error_detail="member_leave_home" if is_member_presence else "leave_home",
+                        meta=dispatch_meta,
                         metric_value=raw_new_state,
                         area_allowed=area_allowed,
                         shared_event_id=_shared_event_id("tracker_zone"),
@@ -3117,8 +3169,8 @@ class PushAlertEngine:
                 await self._dispatch_if_ready(
                     reg_dev=reg_dev,
                     error_code="tracker_zone",
-                    error_detail="other_zone",
-                    meta=meta,
+                    error_detail="member_other_zone" if is_member_presence else "other_zone",
+                    meta=dispatch_meta,
                     metric_value=raw_new_state,
                     area_allowed=area_allowed,
                     shared_event_id=_shared_event_id("tracker_zone"),

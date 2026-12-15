@@ -24,6 +24,7 @@ from tests.ha_test_harness import (  # noqa: E402
     dispatch_ws,
 )
 from custom_components.hina_companion.auth.http_view import HinaAuthExchangeOtpView  # noqa: E402
+from custom_components.hina_companion.auth.models import FamilyAccount  # noqa: E402
 from custom_components.hina_companion.panel import HinaCompanionPanelAssetView  # noqa: E402
 from custom_components.hina_companion.const import (  # noqa: E402
     DOMAIN,
@@ -128,7 +129,17 @@ class TestHinaCompanionAuth(unittest.IsolatedAsyncioTestCase):
                 _FakeState(
                     entity_id="scene.good_night",
                     attributes={"entity_id": ["light.living", "light.bedroom"]},
-                )
+                ),
+                _FakeState(
+                    entity_id="device_tracker.pixel_a",
+                    state="home",
+                    attributes={"friendly_name": "Pixel A"},
+                ),
+                _FakeState(
+                    entity_id="device_tracker.iphone_b",
+                    state="not_home",
+                    attributes={"friendly_name": "iPhone B"},
+                ),
             ]
         )
         self.entry = ConfigEntry(entry_id="test_auth_entry")
@@ -170,7 +181,7 @@ class TestHinaCompanionAuth(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res["success"])
         auth_cap = res["result"]["capabilities"]["auth"]
         self.assertTrue(auth_cap["enabled"])
-        self.assertEqual(auth_cap["schema_version"], 1)
+        self.assertEqual(auth_cap["schema_version"], 2)
 
         panels = [p for p in self._panel_calls if p["frontend_url_path"] == PANEL_URL_PATH]
         self.assertEqual(len(panels), 1)
@@ -542,3 +553,149 @@ class TestHinaCompanionAuth(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(del_acc["success"])
         prof_after = await cloud_mgr.async_get_user_profile(f"family:{account_id}")
         self.assertFalse(prof_after["exists"])
+
+    async def test_tracker_binding_crud_uniqueness_and_validation(self) -> None:
+        # 1. Accounts list includes discovered device_tracker.* entities
+        list_res = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/auth/accounts/list"},
+        )
+        self.assertTrue(list_res["success"])
+        trackers = {t["entity_id"]: t for t in list_res["result"]["device_trackers"]}
+        self.assertIn("device_tracker.pixel_a", trackers)
+        self.assertEqual(trackers["device_tracker.pixel_a"]["name"], "Pixel A")
+        self.assertEqual(trackers["device_tracker.pixel_a"]["state"], "home")
+
+        # 2. Create account with valid binding (uppercase/whitespace normalized)
+        acc_a = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/auth/accounts/create",
+                "username": "member_a",
+                "display_name": "Thành viên A",
+                "password": "secret123",
+                "tracker_entity_id": "  device_tracker.Pixel_A  ",
+                "notify_presence": True,
+            },
+        )
+        self.assertTrue(acc_a["success"])
+        id_a = acc_a["result"]["account"]["account_id"]
+        self.assertEqual(acc_a["result"]["account"]["tracker_entity_id"], "device_tracker.pixel_a")
+        self.assertTrue(acc_a["result"]["account"]["notify_presence"])
+
+        # 3. Create second account & reassign same tracker -> automatically unbinds acc_a
+        acc_b = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/auth/accounts/create",
+                "username": "member_b",
+                "display_name": "Thành viên B",
+                "password": "secret123",
+            },
+        )
+        self.assertTrue(acc_b["success"])
+        id_b = acc_b["result"]["account"]["account_id"]
+
+        bind_b = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/auth/accounts/update",
+                "account_id": id_b,
+                "tracker_entity_id": "device_tracker.pixel_a",
+                "notify_presence": False,
+            },
+        )
+        self.assertTrue(bind_b["success"])
+        self.assertEqual(bind_b["result"]["account"]["tracker_entity_id"], "device_tracker.pixel_a")
+        self.assertFalse(bind_b["result"]["account"]["notify_presence"])
+
+        auth_mgr = self.hass.data[DOMAIN]["auth_manager"]
+        self.assertEqual(auth_mgr.find_account_by_tracker_entity("device_tracker.pixel_a").account_id, id_b)
+
+        # Updating display_name without tracker_entity_id preserves existing binding & notify_presence
+        keep_b = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/auth/accounts/update",
+                "account_id": id_b,
+                "display_name": "Thành viên B2",
+            },
+        )
+        self.assertTrue(keep_b["success"])
+        self.assertEqual(keep_b["result"]["account"]["tracker_entity_id"], "device_tracker.pixel_a")
+        self.assertFalse(keep_b["result"]["account"]["notify_presence"])
+
+        list_after = await dispatch_ws(
+            self.hass,
+            {"id": self._next_id(), "type": f"{DOMAIN}/auth/accounts/list"},
+        )
+        by_id = {a["account_id"]: a for a in list_after["result"]["accounts"]}
+        self.assertIsNone(by_id[id_a]["tracker_entity_id"])
+        self.assertEqual(by_id[id_b]["tracker_entity_id"], "device_tracker.pixel_a")
+
+        # 4. Unbind via empty string and via None
+        unbind_empty = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/auth/accounts/update",
+                "account_id": id_b,
+                "tracker_entity_id": "",
+                "notify_presence": True,
+            },
+        )
+        self.assertTrue(unbind_empty["success"])
+        self.assertIsNone(unbind_empty["result"]["account"]["tracker_entity_id"])
+        self.assertTrue(unbind_empty["result"]["account"]["notify_presence"])
+        self.assertIsNone(auth_mgr.find_account_by_tracker_entity("device_tracker.pixel_a"))
+
+        rebind_a = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/auth/accounts/update",
+                "account_id": id_a,
+                "tracker_entity_id": "device_tracker.iphone_b",
+            },
+        )
+        self.assertTrue(rebind_a["success"])
+        unbind_none = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/auth/accounts/update",
+                "account_id": id_a,
+                "tracker_entity_id": None,
+            },
+        )
+        self.assertTrue(unbind_none["success"])
+        self.assertIsNone(unbind_none["result"]["account"]["tracker_entity_id"])
+
+        # 5. Invalid tracker_entity_id rejected with validation_error
+        bad_bind = await dispatch_ws(
+            self.hass,
+            {
+                "id": self._next_id(),
+                "type": f"{DOMAIN}/auth/accounts/update",
+                "account_id": id_a,
+                "tracker_entity_id": "sensor.temp",
+            },
+        )
+        self.assertFalse(bad_bind["success"])
+        self.assertEqual(bad_bind["error"]["code"], "validation_error")
+
+        # 6. Legacy from_dict defaults cleanly
+        legacy = FamilyAccount.from_dict(
+            {
+                "account_id": "acc_legacy",
+                "username": "legacy",
+                "display_name": "Legacy",
+                "password_hash": "hash",
+            }
+        )
+        self.assertIsNone(legacy.tracker_entity_id)
+        self.assertTrue(legacy.notify_presence)

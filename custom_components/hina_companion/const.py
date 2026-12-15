@@ -3,7 +3,7 @@
 import re
 
 DOMAIN = "hina_companion"
-VERSION = "2.13.0"
+VERSION = "2.14.0"
 API_VERSION = 1
 
 CLOUD_SYNC_SCHEMA_VERSION = 1
@@ -65,7 +65,7 @@ PANEL_ASSET_URL = f"/api/{DOMAIN}/panel.js"
 PANEL_WEBCOMPONENT_NAME = "hina-companion-panel"
 PANEL_HTTP_VIEW_REGISTERED_KEY = f"{DOMAIN}_panel_http_registered"
 
-AUTH_SCHEMA_VERSION = 1
+AUTH_SCHEMA_VERSION = 2
 AUTH_STORAGE_KEY = f"{DOMAIN}.auth"
 UNASSIGNED_AREA_ID = "__UNASSIGNED__"
 EVENT_AUTH_UPDATED = f"{DOMAIN}_auth_updated"

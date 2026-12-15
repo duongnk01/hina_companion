@@ -89,7 +89,7 @@ class TestHinaCompanionCore(unittest.IsolatedAsyncioTestCase):
                     "generated_at_utc": None,
                 },
                 "remotes": {"enabled": True, "schema_version": 1},
-                "auth": {"enabled": True, "schema_version": 1},
+                "auth": {"enabled": True, "schema_version": 2},
                 "push": {
                     "enabled": True,
                     "schema_version": PUSH_SCHEMA_VERSION,

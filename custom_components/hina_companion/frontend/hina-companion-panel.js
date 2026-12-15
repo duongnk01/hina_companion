@@ -38,6 +38,7 @@ class HinaCompanionPanel extends HTMLElement {
     // Family auth state
     this._accounts = [];
     this._areas = [];
+    this._deviceTrackers = [];
     this._sessions = [];
     this._otps = [];
     this._latestOtp = null;
@@ -157,6 +158,7 @@ class HinaCompanionPanel extends HTMLElement {
 
       this._accounts = (accRes && accRes.accounts) || [];
       this._areas = (accRes && accRes.areas) || [];
+      this._deviceTrackers = Array.isArray(accRes?.device_trackers) ? accRes.device_trackers : [];
       this._sessions = (sessRes && sessRes.sessions) || [];
       this._otps = (otpRes && otpRes.otps) || [];
       this._cloudProfiles = Array.isArray(cloudProfilesRes?.profiles) ? cloudProfilesRes.profiles : [];
@@ -245,6 +247,8 @@ class HinaCompanionPanel extends HTMLElement {
       manage_devices: root.getElementById("perm-manage-devices").checked,
       modify_automations: root.getElementById("perm-modify-automations").checked,
     };
+    const trackerEntityId = (root.getElementById("acc-tracker-entity")?.value || "").trim();
+    const notifyPresence = !!root.getElementById("acc-notify-presence")?.checked;
 
     try {
       if (this._editing && this._editing.account_id) {
@@ -254,6 +258,8 @@ class HinaCompanionPanel extends HTMLElement {
           display_name: displayName,
           enabled,
           permissions,
+          tracker_entity_id: trackerEntityId || null,
+          notify_presence: notifyPresence,
         });
         this._status = `Đã cập nhật tài khoản ${this._editing.username}.`;
       } else {
@@ -266,6 +272,8 @@ class HinaCompanionPanel extends HTMLElement {
           password,
           enabled,
           permissions,
+          tracker_entity_id: trackerEntityId || null,
+          notify_presence: notifyPresence,
         });
         this._status = `Đã tạo tài khoản ${username}.`;
       }
@@ -540,12 +548,52 @@ class HinaCompanionPanel extends HTMLElement {
 
   // ── Render Sections ────────────────────────────────────────────────────────
 
+  _getAvailableTrackers(currentEntityId) {
+    const byId = new Map();
+    for (const item of this._deviceTrackers || []) {
+      const eid = String(item?.entity_id || "").trim().toLowerCase();
+      if (!eid.startsWith("device_tracker.")) continue;
+      byId.set(eid, {
+        entity_id: eid,
+        name: String(item?.name || eid).trim() || eid,
+        state: String(item?.state || "").trim(),
+      });
+    }
+    const states = this._hass && this._hass.states ? Object.values(this._hass.states) : [];
+    for (const st of states) {
+      const eid = String(st?.entity_id || "").trim().toLowerCase();
+      if (!eid.startsWith("device_tracker.")) continue;
+      const friendly = String(st?.attributes?.friendly_name || "").trim();
+      const existing = byId.get(eid);
+      if (!existing) {
+        byId.set(eid, {
+          entity_id: eid,
+          name: friendly || eid,
+          state: String(st?.state || "").trim(),
+        });
+      } else if (friendly && existing.name === eid) {
+        existing.name = friendly;
+      }
+    }
+    const cleanCurrent = String(currentEntityId || "").trim().toLowerCase();
+    if (cleanCurrent && !byId.has(cleanCurrent)) {
+      byId.set(cleanCurrent, {
+        entity_id: cleanCurrent,
+        name: cleanCurrent,
+        state: "",
+      });
+    }
+    return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
   _renderAccountsTab() {
     const isEdit = !!(this._editing && this._editing.account_id);
     const ed = this._editing || {
       username: "",
       display_name: "",
       enabled: true,
+      tracker_entity_id: null,
+      notify_presence: true,
       permissions: {
         all_rooms: false,
         allowed_area_ids: [],
@@ -555,6 +603,15 @@ class HinaCompanionPanel extends HTMLElement {
       },
     };
     const perms = ed.permissions || {};
+    const availableTrackers = this._getAvailableTrackers(ed.tracker_entity_id);
+    const trackerByEntity = new Map(availableTrackers.map((t) => [t.entity_id, t]));
+    const trackerOwnerByEntity = new Map();
+    for (const acc of this._accounts) {
+      const boundId = String(acc?.tracker_entity_id || "").trim().toLowerCase();
+      if (boundId) {
+        trackerOwnerByEntity.set(boundId, acc);
+      }
+    }
     const profileByKey = new Map();
     for (const p of this._cloudProfiles) {
       const existing = profileByKey.get(p.user_key);
@@ -604,6 +661,19 @@ class HinaCompanionPanel extends HTMLElement {
                 ${a.permissions.modify_devices ? `<span class="badge badge-info">Sửa thiết bị</span>` : ""}
                 ${a.permissions.manage_devices ? `<span class="badge badge-info">Thêm/Xóa thiết bị</span>` : ""}
                 ${a.permissions.modify_automations ? `<span class="badge badge-info">Sửa Automation</span>` : ""}
+                ${
+                  a.tracker_entity_id
+                    ? (() => {
+                        const tid = String(a.tracker_entity_id).trim().toLowerCase();
+                        const tInfo = trackerByEntity.get(tid);
+                        const tLabel = tInfo ? tInfo.name : tid;
+                        const pBadge = a.notify_presence !== false
+                          ? `<span class="badge badge-ok">TB an ninh</span>`
+                          : `<span class="badge badge-warn">Tắt TB an ninh</span>`;
+                        return `<span class="badge badge-info" title="${escapeHtml(tid)}">Tracker: ${escapeHtml(tLabel)}</span>${pBadge}`;
+                      })()
+                    : ""
+                }
               </div>
             </div>
             <div class="actions-cell">
@@ -646,6 +716,30 @@ class HinaCompanionPanel extends HTMLElement {
           <label class="chk" style="margin:10px 0;"><input type="checkbox" id="acc-enabled" ${
             ed.enabled ? "checked" : ""
           } /> Kích hoạt tài khoản</label>
+          <hr class="divider" />
+          <strong>Thiết bị định vị liên kết (Thông báo an ninh)</strong>
+          <div style="margin-top:8px;">
+            <select class="input full" id="acc-tracker-entity">
+              <option value="">-- Không gắn thiết bị --</option>
+              ${availableTrackers
+                .map((tr) => {
+                  const selected =
+                    String(ed.tracker_entity_id || "").trim().toLowerCase() === tr.entity_id
+                      ? "selected"
+                      : "";
+                  const owner = trackerOwnerByEntity.get(tr.entity_id);
+                  const ownerNote =
+                    owner && owner.account_id !== ed.account_id
+                      ? ` (đang gắn: ${owner.display_name || owner.username})`
+                      : "";
+                  return `<option value="${escapeHtml(tr.entity_id)}" ${selected}>${escapeHtml(tr.name)} — ${escapeHtml(tr.entity_id)}${escapeHtml(ownerNote)}</option>`;
+                })
+                .join("")}
+            </select>
+          </div>
+          <label class="chk" style="margin:8px 0;"><input type="checkbox" id="acc-notify-presence" ${
+            ed.notify_presence !== false ? "checked" : ""
+          } /> Gửi thông báo an ninh khi về nhà / rời khỏi nhà</label>
           <hr class="divider" />
           <strong>Phạm vi phòng (manage_rooms)</strong>
           <label class="chk" style="margin:8px 0;"><input type="checkbox" id="perm-all-rooms" ${
@@ -2008,7 +2102,12 @@ class HinaCompanionPanel extends HTMLElement {
     const newBtn = root.getElementById("btn-new-account");
     if (newBtn) {
       newBtn.onclick = () => {
-        this._editing = { enabled: true, permissions: { all_rooms: false, allowed_area_ids: [] } };
+        this._editing = {
+          enabled: true,
+          tracker_entity_id: null,
+          notify_presence: true,
+          permissions: { all_rooms: false, allowed_area_ids: [] },
+        };
         this._resetTarget = null;
         this._render();
       };

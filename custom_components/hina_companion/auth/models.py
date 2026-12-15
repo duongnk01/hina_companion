@@ -8,6 +8,7 @@ from typing import Any
 
 USERNAME_PATTERN = re.compile(r"^[a-z0-9_.-]{3,32}$")
 ACCOUNT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+TRACKER_ENTITY_ID_PATTERN = re.compile(r"^device_tracker\.[a-z0-9_]+$")
 MIN_PASSWORD_LENGTH = 4
 
 
@@ -41,6 +42,22 @@ def validate_account_id(account_id: str) -> str:
     if not isinstance(account_id, str) or not ACCOUNT_ID_PATTERN.fullmatch(account_id):
         raise AuthValidationError("Invalid account_id format.")
     return account_id
+
+
+def normalize_and_validate_tracker_entity_id(value: str | None) -> str | None:
+    """Normalize and validate an optional `device_tracker.<object_id>` entity ID."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AuthValidationError("tracker_entity_id must be a string or null.")
+    normalized = value.strip().lower()
+    if not normalized:
+        return None
+    if len(normalized) > 128 or not TRACKER_ENTITY_ID_PATTERN.fullmatch(normalized):
+        raise AuthValidationError(
+            "tracker_entity_id must be a valid device_tracker.<object_id> entity ID."
+        )
+    return normalized
 
 
 @dataclass(slots=True)
@@ -89,6 +106,8 @@ class FamilyAccount:
     permissions: FamilyPermissions
     created_at: int
     updated_at: int
+    tracker_entity_id: str | None = None
+    notify_presence: bool = True
 
     def to_storage_dict(self) -> dict[str, Any]:
         return {
@@ -100,6 +119,8 @@ class FamilyAccount:
             "permissions": self.permissions.to_dict(),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "tracker_entity_id": self.tracker_entity_id,
+            "notify_presence": bool(self.notify_presence),
         }
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -111,10 +132,22 @@ class FamilyAccount:
             "permissions": self.permissions.to_dict(),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "tracker_entity_id": self.tracker_entity_id,
+            "notify_presence": bool(self.notify_presence),
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> FamilyAccount:
+        raw_tracker = data.get("tracker_entity_id")
+        norm_tracker: str | None = None
+        if isinstance(raw_tracker, str):
+            candidate = raw_tracker.strip().lower()
+            if (
+                candidate
+                and len(candidate) <= 128
+                and TRACKER_ENTITY_ID_PATTERN.fullmatch(candidate)
+            ):
+                norm_tracker = candidate
         return cls(
             account_id=str(data["account_id"]),
             username=str(data["username"]),
@@ -124,6 +157,8 @@ class FamilyAccount:
             permissions=FamilyPermissions.from_dict(data.get("permissions")),
             created_at=int(data.get("created_at", 0)),
             updated_at=int(data.get("updated_at", 0)),
+            tracker_entity_id=norm_tracker,
+            notify_presence=bool(data.get("notify_presence", True)),
         )
 
 

@@ -3092,6 +3092,203 @@ class HinaCompanionPushTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_bound_member_tracker_presence_security_push_and_apns(self) -> None:
+        """Bound Sora Family account triggers security arrive/leave notifications without manual thresholds."""
+        async def _run() -> None:
+            await self.store.async_load()
+            cfg = FcmServiceAccountConfig.from_service_account_json(VALID_SA_JSON, now_ms=1000)
+            await self.store.async_set_config(cfg, verified_at=1000)
+
+            auth_mgr = SoraAuthStoreManager(self.hass)
+            await auth_mgr.async_load()
+            self.hass.data[DOMAIN]["auth_manager"] = auth_mgr
+
+            acc_a = await auth_mgr.async_create_account(
+                username="member_a",
+                display_name="Thành viên A",
+                password="secret123",
+                enabled=True,
+                permissions=SoraPermissions(all_rooms=True),
+                tracker_entity_id="device_tracker.phone_member_a",
+                notify_presence=True,
+            )
+            acc_all_rooms = await auth_mgr.async_create_account(
+                username="member_b",
+                display_name="Thành viên B",
+                password="secret123",
+                enabled=True,
+                permissions=SoraPermissions(all_rooms=True),
+            )
+            acc_guest = await auth_mgr.async_create_account(
+                username="guest_c",
+                display_name="Khách C",
+                password="secret123",
+                enabled=True,
+                permissions=SoraPermissions(all_rooms=False, allowed_area_ids=["living_room"]),
+            )
+
+            dev_reg = dr.async_get(self.hass)
+            ent_reg = er.async_get(self.hass)
+            dev_reg.devices["dev_phone_a"] = dr.DeviceEntry(
+                "dev_phone_a", {(DOMAIN, "phone_a")}, name="Pixel 9 Pro"
+            )
+            ent_reg.async_get_or_create(
+                "device_tracker",
+                DOMAIN,
+                "phone_member_a",
+                device_id="dev_phone_a",
+                suggested_entity_id="device_tracker.phone_member_a",
+            )
+
+            await self.store.async_register_device(
+                device_id="push_admin",
+                device_name="Admin Phone",
+                app_version="2.42.0",
+                platform="android",
+                fcm_token="tok_admin_presence_1234",
+                enabled=True,
+                alert_types=["security"],
+                cooldown_seconds=300,
+                locale="vi",
+                ha_user_id="ha_admin_presence",
+            )
+            await self.store.async_register_device(
+                device_id="push_self_a",
+                device_name="Phone A",
+                app_version="2.42.0",
+                platform="android",
+                fcm_token="tok_self_a_presence_1234",
+                enabled=True,
+                alert_types=["security"],
+                cooldown_seconds=300,
+                locale="vi",
+                sora_account_id=acc_a["account_id"],
+            )
+            await self.store.async_register_device(
+                device_id="push_member_b",
+                device_name="Phone B",
+                app_version="2.42.0",
+                platform="android",
+                fcm_token="tok_member_b_presence_1234",
+                enabled=True,
+                alert_types=["security"],
+                cooldown_seconds=300,
+                locale="vi",
+                sora_account_id=acc_all_rooms["account_id"],
+            )
+            await self.store.async_register_device(
+                device_id="push_guest_c",
+                device_name="Guest Phone",
+                app_version="2.42.0",
+                platform="android",
+                fcm_token="tok_guest_c_presence_1234",
+                enabled=True,
+                alert_types=["security"],
+                cooldown_seconds=300,
+                locale="vi",
+                sora_account_id=acc_guest["account_id"],
+            )
+
+            # 1. not_home -> home arrives to Admin & all_rooms member B, skips self & guest C
+            await self.engine.async_evaluate_state_change(
+                "device_tracker.phone_member_a",
+                State("device_tracker.phone_member_a", "not_home"),
+                State("device_tracker.phone_member_a", "home"),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 2)
+            tokens = {m["token"] for m in self.fcm.sent_messages}
+            self.assertEqual(tokens, {"tok_admin_presence_1234", "tok_member_b_presence_1234"})
+            for m in self.fcm.sent_messages:
+                self.assertTrue(m["high_priority"])
+                self.assertEqual(m["data"]["alert_group"], "security")
+                self.assertEqual(m["data"]["severity"], "security")
+                self.assertEqual(m["data"]["error_code"], "tracker_zone")
+                self.assertEqual(m["data"]["error_detail"], "member_arrive_home")
+                self.assertEqual(m["data"]["device_name"], "Thành viên A")
+
+            # 2. Immediate home -> not_home within cooldown still sends member_leave_home
+            self.fcm.sent_messages.clear()
+            await self.engine.async_evaluate_state_change(
+                "device_tracker.phone_member_a",
+                State("device_tracker.phone_member_a", "home"),
+                State("device_tracker.phone_member_a", "not_home"),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 2)
+            for m in self.fcm.sent_messages:
+                self.assertEqual(m["data"]["error_code"], "tracker_zone")
+                self.assertEqual(m["data"]["error_detail"], "member_leave_home")
+                self.assertEqual(m["data"]["device_name"], "Thành viên A")
+
+            # 3. unknown/unavailable -> home suppressed for bound member
+            self.fcm.sent_messages.clear()
+            await self.engine.async_evaluate_state_change(
+                "device_tracker.phone_member_a",
+                State("device_tracker.phone_member_a", "unknown"),
+                State("device_tracker.phone_member_a", "home"),
+            )
+            await self.engine.async_evaluate_state_change(
+                "device_tracker.phone_member_a",
+                State("device_tracker.phone_member_a", "unavailable"),
+                State("device_tracker.phone_member_a", "home"),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 0)
+
+            # 4. notify_presence=False suppresses automatic member presence push
+            await auth_mgr.async_update_account(acc_a["account_id"], notify_presence=False)
+            await self.engine.async_evaluate_state_change(
+                "device_tracker.phone_member_a",
+                State("device_tracker.phone_member_a", "not_home"),
+                State("device_tracker.phone_member_a", "home"),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 0)
+
+            # 5. enabled=False suppresses automatic member presence push even with notify_presence=True
+            await auth_mgr.async_update_account(acc_a["account_id"], enabled=False, notify_presence=True)
+            await self.engine.async_evaluate_state_change(
+                "device_tracker.phone_member_a",
+                State("device_tracker.phone_member_a", "not_home"),
+                State("device_tracker.phone_member_a", "home"),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 0)
+
+            # 6. APNs fallback formatting VI & EN
+            self.assertEqual(
+                build_apns_fallback_alert(
+                    {
+                        "error_code": "tracker_zone",
+                        "error_detail": "member_arrive_home",
+                        "device_name": "Thành viên A",
+                    },
+                    locale="vi",
+                ),
+                ("Thành viên A đã về nhà", "Thành viên A vừa về đến nhà."),
+            )
+            self.assertEqual(
+                build_apns_fallback_alert(
+                    {
+                        "error_code": "tracker_zone",
+                        "error_detail": "member_leave_home",
+                        "device_name": "Member A",
+                    },
+                    locale="en",
+                ),
+                ("Member A left home", "Member A just left home."),
+            )
+            self.assertEqual(
+                build_apns_fallback_alert(
+                    {
+                        "error_code": "tracker_zone",
+                        "error_detail": "member_other_zone",
+                        "device_name": "Thành viên A",
+                        "metric_value": "Công ty",
+                    },
+                    locale="vi",
+                ),
+                ("Thành viên A đã đến Công ty", "Thành viên A vừa đi vào khu vực Công ty."),
+            )
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

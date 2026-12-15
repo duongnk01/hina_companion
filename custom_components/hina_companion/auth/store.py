@@ -26,11 +26,13 @@ from .models import (
     FamilyOtpRecord,
     FamilyPermissions,
     FamilySessionRecord,
+    normalize_and_validate_tracker_entity_id,
     normalize_and_validate_username,
     validate_password,
 )
 
 PBKDF2_ITERATIONS = 200_000
+_UNSET: Any = object()
 
 
 class AccountNotFoundError(LookupError):
@@ -316,11 +318,14 @@ class FamilyAuthStoreManager:
         password: str,
         enabled: bool = True,
         permissions: dict[str, Any] | FamilyPermissions | None = None,
+        tracker_entity_id: str | None = None,
+        notify_presence: bool = True,
     ) -> dict[str, Any]:
         """Create a new Family account."""
         await self._ensure_loaded()
         norm_username = normalize_and_validate_username(username)
         valid_password = validate_password(password)
+        norm_tracker = normalize_and_validate_tracker_entity_id(tracker_entity_id)
         perms = (
             permissions
             if isinstance(permissions, FamilyPermissions)
@@ -335,6 +340,12 @@ class FamilyAuthStoreManager:
                         f"Username '{norm_username}' already exists."
                     )
 
+            if norm_tracker is not None:
+                for existing in self._accounts.values():
+                    if existing.tracker_entity_id == norm_tracker:
+                        existing.tracker_entity_id = None
+                        existing.updated_at = now_ms
+
             account_id = f"acc_{norm_username}_{secrets.token_hex(3)}"
             account = FamilyAccount(
                 account_id=account_id,
@@ -345,6 +356,8 @@ class FamilyAuthStoreManager:
                 permissions=perms,
                 created_at=now_ms,
                 updated_at=now_ms,
+                tracker_entity_id=norm_tracker,
+                notify_presence=bool(notify_presence),
             )
             self._accounts[account_id] = account
             await self._async_save_locked()
@@ -356,9 +369,16 @@ class FamilyAuthStoreManager:
         display_name: str | None = None,
         enabled: bool | None = None,
         permissions: dict[str, Any] | FamilyPermissions | None = None,
+        tracker_entity_id: str | None = _UNSET,
+        notify_presence: bool | None = None,
     ) -> dict[str, Any]:
-        """Update display_name, enabled flag, or permissions for an account."""
+        """Update display_name, enabled flag, permissions, or tracker binding for an account."""
         await self._ensure_loaded()
+        norm_tracker = (
+            normalize_and_validate_tracker_entity_id(tracker_entity_id)
+            if tracker_entity_id is not _UNSET
+            else _UNSET
+        )
         now_ms = int(time.time() * 1000)
 
         async with self._lock:
@@ -387,6 +407,17 @@ class FamilyAuthStoreManager:
                 if new_perms.to_dict() != account.permissions.to_dict():
                     account.permissions = new_perms
                     permissions_changed = True
+
+            if norm_tracker is not _UNSET:
+                if norm_tracker is not None:
+                    for other in self._accounts.values():
+                        if other.account_id != account_id and other.tracker_entity_id == norm_tracker:
+                            other.tracker_entity_id = None
+                            other.updated_at = now_ms
+                account.tracker_entity_id = norm_tracker
+
+            if notify_presence is not None:
+                account.notify_presence = bool(notify_presence)
 
             account.updated_at = now_ms
 
@@ -666,6 +697,21 @@ class FamilyAuthStoreManager:
             tuple(perms.allowed_area_ids or ()),
             bool(perms.modify_devices),
         )
+
+    def find_account_by_tracker_entity(
+        self,
+        entity_id: str | None,
+    ) -> FamilyAccount | None:
+        """Return the FamilyAccount bound to `entity_id`, if any."""
+        if not entity_id or not isinstance(entity_id, str):
+            return None
+        normalized = entity_id.strip().lower()
+        if not normalized:
+            return None
+        for acc in self._accounts.values():
+            if acc.tracker_entity_id and acc.tracker_entity_id.strip().lower() == normalized:
+                return acc
+        return None
 
 
 SoraAuthStoreManager = FamilyAuthStoreManager

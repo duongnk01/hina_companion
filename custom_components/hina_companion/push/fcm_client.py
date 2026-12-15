@@ -141,6 +141,29 @@ def build_apns_fallback_alert(
         )
         return test_title, test_body
 
+    if err_code == "tracker_zone":
+        err_detail = str(data.get("error_detail") or data.get("safety_kind") or "").strip().lower()
+        label = device_name or ("Member" if is_en else "Thành viên")
+        if err_detail == "member_arrive_home":
+            return (
+                (f"{label} arrived home", f"{label} just arrived home.")
+                if is_en
+                else (f"{label} đã về nhà", f"{label} vừa về đến nhà.")
+            )
+        if err_detail == "member_leave_home":
+            return (
+                (f"{label} left home", f"{label} just left home.")
+                if is_en
+                else (f"{label} đã rời khỏi nhà", f"{label} vừa rời khỏi nhà.")
+            )
+        if err_detail == "member_other_zone":
+            zone = metric_val or ("away" if is_en else "ngoài nhà")
+            return (
+                (f"{label} arrived at {zone}", f"{label} entered {zone}.")
+                if is_en
+                else (f"{label} đã đến {zone}", f"{label} vừa đi vào khu vực {zone}.")
+            )
+
     return default_title, default_body
 
 

@@ -17,6 +17,7 @@ from .store import (
     AccountNotFoundError,
     DuplicateUsernameError,
     FamilyAuthStoreManager,
+    _UNSET,
     InvalidCredentialsError,
     InvalidFamilyTokenError,
     OtpNotFoundError,
@@ -98,6 +99,34 @@ def _list_ha_areas(hass: HomeAssistant) -> list[dict[str, str]]:
     areas.sort(key=lambda item: item["name"].lower())
     areas.append({"area_id": UNASSIGNED_AREA_ID, "name": "Chưa phân phòng"})
     return areas
+
+
+def _list_ha_device_trackers(hass: HomeAssistant) -> list[dict[str, str]]:
+    """Return sorted list of `device_tracker.*` states for member binding."""
+    trackers: dict[str, dict[str, str]] = {}
+    try:
+        states_api = getattr(hass, "states", None)
+        async_all = getattr(states_api, "async_all", None) if states_api is not None else None
+        if callable(async_all):
+            for st in async_all():
+                eid = str(getattr(st, "entity_id", "") or "").strip()
+                eid_lower = eid.lower()
+                if not eid_lower.startswith("device_tracker."):
+                    continue
+                if eid_lower in trackers:
+                    continue
+                attrs = getattr(st, "attributes", None)
+                attrs = attrs if isinstance(attrs, dict) else {}
+                name = str(attrs.get("friendly_name") or eid).strip() or eid
+                state = str(getattr(st, "state", "") or "").strip()
+                trackers[eid_lower] = {
+                    "entity_id": eid_lower,
+                    "name": name,
+                    "state": state,
+                }
+    except Exception:
+        pass
+    return sorted(trackers.values(), key=lambda item: (item["name"].lower(), item["entity_id"]))
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +215,11 @@ async def ws_auth_accounts_list(
         return
     accounts = await manager.async_list_accounts()
     areas = _list_ha_areas(hass)
-    connection.send_result(msg["id"], {"accounts": accounts, "areas": areas})
+    device_trackers = _list_ha_device_trackers(hass)
+    connection.send_result(
+        msg["id"],
+        {"accounts": accounts, "areas": areas, "device_trackers": device_trackers},
+    )
 
 
 @websocket_api.websocket_command(
@@ -197,6 +230,8 @@ async def ws_auth_accounts_list(
         vol.Required("password"): str,
         vol.Optional("enabled", default=True): bool,
         vol.Optional("permissions", default={}): dict,
+        vol.Optional("tracker_entity_id"): vol.Any(str, None),
+        vol.Optional("notify_presence", default=True): bool,
     }
 )
 @_require_admin
@@ -217,6 +252,8 @@ async def ws_auth_accounts_create(
             password=msg["password"],
             enabled=msg.get("enabled", True),
             permissions=msg.get("permissions"),
+            tracker_entity_id=msg.get("tracker_entity_id"),
+            notify_presence=msg.get("notify_presence", True),
         )
     except DuplicateUsernameError as err:
         connection.send_error(msg["id"], "duplicate_username", str(err))
@@ -234,6 +271,8 @@ async def ws_auth_accounts_create(
         vol.Optional("display_name"): str,
         vol.Optional("enabled"): bool,
         vol.Optional("permissions"): dict,
+        vol.Optional("tracker_entity_id"): vol.Any(str, None),
+        vol.Optional("notify_presence"): bool,
     }
 )
 @_require_admin
@@ -253,6 +292,8 @@ async def ws_auth_accounts_update(
             display_name=msg.get("display_name"),
             enabled=msg.get("enabled"),
             permissions=msg.get("permissions"),
+            tracker_entity_id=msg["tracker_entity_id"] if "tracker_entity_id" in msg else _UNSET,
+            notify_presence=msg.get("notify_presence"),
         )
     except AccountNotFoundError as err:
         connection.send_error(msg["id"], "not_found", str(err))
