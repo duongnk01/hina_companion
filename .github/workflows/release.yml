@@ -1,9 +1,12 @@
 name: Release Hina Companion
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.12.0; defaults to v<manifest.json version>)'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -22,18 +25,29 @@ jobs:
 
       - name: Verify release tag matches manifest.json and const.py
         env:
+          INPUT_TAG: ${{ inputs.tag }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
         run: |
           python -c "
           import json, os, re, pathlib
-          tag_ver = os.environ['GITHUB_REF_NAME'].lstrip('v')
           manifest = json.loads(pathlib.Path('custom_components/hina_companion/manifest.json').read_text(encoding='utf-8'))
           const_src = pathlib.Path('custom_components/hina_companion/const.py').read_text(encoding='utf-8')
           m = re.search(r'^VERSION\s*=\s*\"([^\"]+)\"', const_src, re.M)
           assert m, 'VERSION missing in const.py'
+          raw_tag = os.environ.get('INPUT_TAG', '').strip()
+          if not raw_tag:
+              if os.environ.get('GITHUB_REF_TYPE') == 'tag':
+                  raw_tag = os.environ.get('GITHUB_REF_NAME', '').strip()
+              else:
+                  raw_tag = f'v{manifest[\"version\"]}'
+          tag_ver = raw_tag.lstrip('v')
+          release_tag = f'v{tag_ver}'
           assert manifest['version'] == tag_ver, f'manifest.json ({manifest[\"version\"]}) != tag ({tag_ver})'
           assert m.group(1) == tag_ver, f'const.py ({m.group(1)}) != tag ({tag_ver})'
-          print(f'Verified tag v{tag_ver}')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write(f'RELEASE_TAG={release_tag}\n')
+          print(f'Verified tag {release_tag}')
           "
 
       - name: Validate & Run Tests
@@ -50,5 +64,6 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           files: dist/hina_companion.zip
           generate_release_notes: true

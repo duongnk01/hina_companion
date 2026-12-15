@@ -14,6 +14,7 @@ from ..const import (
     IR_DB_SCHEMA_VERSION,
     MAX_HOME_CONFIG_BYTES,
     MAX_USER_PROFILE_BYTES,
+    MOBILE_TRACKER_SCHEMA_VERSION,
     PUSH_ALERT_GROUPS,
     PUSH_MANDATORY_ALERT_TYPES,
     PUSH_MANDATORY_GROUPS,
@@ -81,5 +82,10 @@ def get_capabilities(
             "history": True,
             "control_failure": True,
             "apns_supported": True,
+        },
+        "mobile_tracker": {
+            "enabled": True,
+            "schema_version": MOBILE_TRACKER_SCHEMA_VERSION,
+            "http_update": True,
         },
     }

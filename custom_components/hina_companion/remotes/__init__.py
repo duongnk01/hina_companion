@@ -17,11 +17,17 @@ __all__ = [
 ]
 
 
-async def async_setup_remotes(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_setup_remotes(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    *,
+    forward_platforms: bool = True,
+) -> None:
     """Set up persistent virtual IR/RF remotes manager, WS commands, and entity platforms."""
     manager = RemoteStoreManager(hass, entry)
     await manager.async_load()
     hass.data.setdefault(DOMAIN, {})["remotes_manager"] = manager
 
     async_register_remotes_commands(hass)
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if forward_platforms:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
