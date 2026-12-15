@@ -104,6 +104,7 @@ class TestHinaCompanionCore(unittest.IsolatedAsyncioTestCase):
                     "control_failure": True,
                     "apns_supported": True,
                 },
+                "mobile_tracker": {"enabled": True, "schema_version": 1, "http_update": True},
             },
         )
 

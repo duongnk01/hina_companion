@@ -257,9 +257,6 @@ PRINTER_3D_ENTITY_TOKENS = (
     "nozzle_",
     "extruder_",
     "hotend_",
-    "ams_temperature",
-    "ams_temp",
-    "ams_humidity",
     "humidity_index",
     "_tray_1",
     "_tray_2",
@@ -316,10 +313,10 @@ PRINTER_3D_TRANSLATION_KEYS: frozenset[str] = frozenset(
     }
 )
 PRINTER_3D_AMS_ENTITY_REGEX = re.compile(
-    r"(?:^|[._])ams(?:$|(?=[._0-9]))(?:[._0-9a-z]*?)_(?:humidity|humidity_index|temp|temperature|do_am|chi_so_do_am|nhiet_do|dry)\b"
+    r"(?:^|[._])ams(?:$|(?=[._0-9]))(?:[._0-9a-z]*?)_(?:humidity|humidity_index|temp|temperature|do_am|chi_so_do_am|nhiet_do|dry)(?:_|\b)"
 )
 PRINTER_3D_AMS_HUMIDITY_ENTITY_REGEX = re.compile(
-    r"(?:^|[._])ams(?:$|(?=[._0-9]))(?:[._0-9a-z]*?)_(?:humidity|do_am)\b"
+    r"(?:^|[._])ams(?:$|(?=[._0-9]))(?:[._0-9a-z]*?)_(?:humidity|do_am)(?:_|\b)"
 )
 PRINTER_3D_MODEL_ENTITY_REGEX = re.compile(
     r"^sensor\.(?:bambu|bambulab|x1c|x1e|p1s|p1p|p2s|a1_mini|h2d|h2s)(?:_|[0-9])[_0-9a-z]*_(?:temp|temperature|humidity|nhiet_do|do_am)(?:_|\b)"
@@ -1207,10 +1204,16 @@ def _is_ams_humidity_percent_entity(
     ).strip().lower()
     return (
         eid.endswith("_ams_humidity")
-        or "ams_humidity" in eid
         or "do_am_ams" in eid
         or PRINTER_3D_AMS_HUMIDITY_ENTITY_REGEX.search(eid) is not None
-        or (dc == "humidity" and ("ams" in eid or "filament" in eid or is_ams_device))
+        or (
+            dc == "humidity"
+            and (
+                PRINTER_3D_AMS_WORD_REGEX.search(eid) is not None
+                or "filament" in eid
+                or is_ams_device
+            )
+        )
         or (is_ams_device and tk == "humidity")
     )
 

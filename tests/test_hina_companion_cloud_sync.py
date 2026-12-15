@@ -914,7 +914,7 @@ class TestHinaCompanionCloudSync(unittest.IsolatedAsyncioTestCase):
         self.assertIn("safety", admin_get["result"]["push_user_prefs"]["alert_groups"])
         self.assertEqual(
             admin_get["result"]["push_user_prefs"]["alert_groups"],
-            ["safety", "security", "environment", "system"],
+            ["safety", "security", "environment", "maintenance", "system"],
         )
 
         # 4. Legacy stored profile with null fields + deprecated notifications section is normalized on load

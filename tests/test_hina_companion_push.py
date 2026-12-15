@@ -1243,9 +1243,9 @@ class HinaCompanionPushTests(unittest.TestCase):
 
             # Future mute suppresses `environment` (temp), expired mute allows `security` (tamper)
             await self.engine.async_evaluate_state_change(
-                "sensor.bed_temp",
-                State("sensor.bed_temp", "24", {"device_class": "temperature"}),
-                State("sensor.bed_temp", "35", {"device_class": "temperature"}),
+                "sensor.bedroom_temp",
+                State("sensor.bedroom_temp", "24", {"device_class": "temperature"}),
+                State("sensor.bedroom_temp", "35", {"device_class": "temperature"}),
             )
             self.assertEqual(len(self.fcm.sent_messages), 0)
 
@@ -1279,9 +1279,9 @@ class HinaCompanionPushTests(unittest.TestCase):
             )
             self.assertEqual(prefs_get["result"]["group_muted_until"], {})
             await self.engine.async_evaluate_state_change(
-                "sensor.bed_temp",
-                State("sensor.bed_temp", "24", {"device_class": "temperature"}),
-                State("sensor.bed_temp", "36", {"device_class": "temperature"}),
+                "sensor.bedroom_temp",
+                State("sensor.bedroom_temp", "24", {"device_class": "temperature"}),
+                State("sensor.bedroom_temp", "36", {"device_class": "temperature"}),
             )
             self.assertEqual(len(self.fcm.sent_messages), 1)
             self.assertEqual(self.fcm.sent_messages[0]["data"]["error_code"], "temp")
