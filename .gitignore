@@ -30,4 +30,5 @@ tools/ir_db_converter/out/
 dev/
 scripts/promote_dev_to_live.py
 guide_me.md
+/release.ps1
 
