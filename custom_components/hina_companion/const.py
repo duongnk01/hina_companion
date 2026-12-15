@@ -3,7 +3,7 @@
 import re
 
 DOMAIN = "hina_companion"
-VERSION = "2.11.0"
+VERSION = "2.12.0"
 API_VERSION = 1
 
 CLOUD_SYNC_SCHEMA_VERSION = 1
@@ -32,7 +32,20 @@ PLATFORMS: tuple[str, ...] = (
     "media_player",
     "cover",
     "button",
+    "device_tracker",
+    "sensor",
+    "binary_sensor",
 )
+
+MOBILE_TRACKER_SCHEMA_VERSION = 1
+MOBILE_TRACKER_STORAGE_VERSION = 1
+MOBILE_TRACKER_STORAGE_KEY = f"{DOMAIN}.mobile_trackers"
+MOBILE_TRACKER_HTTP_UPDATE_URL = f"/api/{DOMAIN}/tracker/update"
+MOBILE_TRACKER_HTTP_VIEW_REGISTERED_KEY = f"{DOMAIN}_mobile_tracker_http_registered"
+SIGNAL_MOBILE_TRACKER_ADDED = f"{DOMAIN}_mobile_tracker_added"
+SIGNAL_MOBILE_TRACKER_UPDATED = f"{DOMAIN}_mobile_tracker_updated"
+SIGNAL_MOBILE_TRACKER_REMOVED = f"{DOMAIN}_mobile_tracker_removed"
+MOBILE_TRACKER_DEVICE_ID_PREFIX = "mobile_tracker_"
 
 IR_DB_DIR_NAME = "hina_companion/ir_db"
 IR_DB_INDEX_FILENAME = "index.json"

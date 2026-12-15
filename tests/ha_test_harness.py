@@ -608,8 +608,8 @@ def _install_homeassistant_stubs() -> None:
     ws_mod.DOMAIN = "websocket_api"
 
     class ActiveConnection:
-        def __init__(self, user_id: str = "ha_user_1") -> None:
-            self.user = types.SimpleNamespace(id=user_id, is_admin=True)
+        def __init__(self, user_id: str = "ha_user_1", *, is_admin: bool = True) -> None:
+            self.user = types.SimpleNamespace(id=user_id, name="Test Admin", is_admin=is_admin)
             self.responses: list[dict[str, Any]] = []
             self.results: list[tuple[int, Any]] = []
             self.errors: list[tuple[int, str, str]] = []
@@ -673,6 +673,13 @@ def _install_homeassistant_stubs() -> None:
     const_mod = types.ModuleType("homeassistant.const")
     const_mod.ATTR_TEMPERATURE = "temperature"
     const_mod.EVENT_STATE_CHANGED = "state_changed"
+    const_mod.PERCENTAGE = "%"
+
+    class EntityCategory:
+        CONFIG = "config"
+        DIAGNOSTIC = "diagnostic"
+
+    const_mod.EntityCategory = EntityCategory
 
     class UnitOfTemperature:
         CELSIUS = "°C"
@@ -1113,6 +1120,64 @@ def _install_homeassistant_stubs() -> None:
 
     button_mod.ButtonEntity = ButtonEntity
 
+    device_tracker_mod = types.ModuleType("homeassistant.components.device_tracker")
+
+    class SourceType:
+        GPS = "gps"
+        ROUTER = "router"
+        BLUETOOTH = "bluetooth"
+        BLUETOOTH_LE = "bluetooth_le"
+
+    class TrackerEntity(_EntityBaseStub):
+        @property
+        def source_type(self) -> Any:
+            return SourceType.GPS
+
+        @property
+        def latitude(self) -> float | None:
+            return None
+
+        @property
+        def longitude(self) -> float | None:
+            return None
+
+        @property
+        def location_accuracy(self) -> int:
+            return 0
+
+    device_tracker_mod.SourceType = SourceType
+    device_tracker_mod.TrackerEntity = TrackerEntity
+
+    sensor_mod = types.ModuleType("homeassistant.components.sensor")
+
+    class SensorDeviceClass:
+        BATTERY = "battery"
+
+    class SensorStateClass:
+        MEASUREMENT = "measurement"
+
+    class SensorEntity(_EntityBaseStub):
+        @property
+        def native_value(self) -> Any:
+            return None
+
+    sensor_mod.SensorDeviceClass = SensorDeviceClass
+    sensor_mod.SensorStateClass = SensorStateClass
+    sensor_mod.SensorEntity = SensorEntity
+
+    binary_sensor_mod = types.ModuleType("homeassistant.components.binary_sensor")
+
+    class BinarySensorDeviceClass:
+        BATTERY_CHARGING = "battery_charging"
+
+    class BinarySensorEntity(_EntityBaseStub):
+        @property
+        def is_on(self) -> bool | None:
+            return None
+
+    binary_sensor_mod.BinarySensorDeviceClass = BinarySensorDeviceClass
+    binary_sensor_mod.BinarySensorEntity = BinarySensorEntity
+
     helpers_mod.storage = storage_mod
     helpers_mod.area_registry = ar_mod
     helpers_mod.device_registry = dr_mod
@@ -1142,6 +1207,9 @@ def _install_homeassistant_stubs() -> None:
     sys.modules["homeassistant.components.media_player"] = mp_mod
     sys.modules["homeassistant.components.cover"] = cover_mod
     sys.modules["homeassistant.components.button"] = button_mod
+    sys.modules["homeassistant.components.device_tracker"] = device_tracker_mod
+    sys.modules["homeassistant.components.sensor"] = sensor_mod
+    sys.modules["homeassistant.components.binary_sensor"] = binary_sensor_mod
 
 
 _install_aiohttp_stub()
