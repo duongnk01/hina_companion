@@ -2397,17 +2397,216 @@ class HinaCompanionPushTests(unittest.TestCase):
                 ],
             )
 
-            # D. AMS high humidity (index >= 4), inherited Office room, recovery at <= 3
+            # D. AMS high humidity (inverted index: 5=A driest .. 1=E wettest), inherited Office room
+            self.fcm.sent_messages.clear()
+            for dry_state in ("5", "4", "3", "0"):
+                await self.engine.async_evaluate_state_change(
+                    "sensor.ams_1_humidity_index",
+                    State("sensor.ams_1_humidity_index", "5"),
+                    State("sensor.ams_1_humidity_index", dry_state),
+                )
+            self.assertEqual(self.fcm.sent_messages, [])
+
+            await self.engine.async_evaluate_state_change(
+                "sensor.ams_1_humidity_index",
+                State("sensor.ams_1_humidity_index", "4"),
+                State("sensor.ams_1_humidity_index", "2"),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 1)
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["error_code"], "printer_3d_ams_humidity")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["error_detail"], "high_humidity")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["metric_value"], "D")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["metric_unit"], "level")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["room_name"], "Office")
+
+            # Recovery at C/B/A clears cooldown, then E ("Mức E") alerts with metric_value="E"
             self.fcm.sent_messages.clear()
             await self.engine.async_evaluate_state_change(
                 "sensor.ams_1_humidity_index",
                 State("sensor.ams_1_humidity_index", "2"),
                 State("sensor.ams_1_humidity_index", "4"),
             )
+            self.assertEqual(self.fcm.sent_messages, [])
+            await self.engine.async_evaluate_state_change(
+                "sensor.ams_1_humidity_index",
+                State("sensor.ams_1_humidity_index", "4"),
+                State("sensor.ams_1_humidity_index", "Mức E"),
+            )
             self.assertEqual(len(self.fcm.sent_messages), 1)
             self.assertEqual(self.fcm.sent_messages[0]["data"]["error_code"], "printer_3d_ams_humidity")
-            self.assertEqual(self.fcm.sent_messages[0]["data"]["error_detail"], "high_humidity")
-            self.assertEqual(self.fcm.sent_messages[0]["data"]["room_name"], "Office")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["metric_value"], "E")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["metric_unit"], "level")
+
+        asyncio.run(_run())
+
+    def test_printer_3d_temp_humidity_anti_confusion_variants(self) -> None:
+        """Unmerged MQTT/template/Vietnamese 3D printer & AMS sensors never fire room temp/humidity alerts."""
+        async def _run() -> None:
+            await self.store.async_set_config(
+                FcmServiceAccountConfig(
+                    project_id="sora-test",
+                    client_email="fcm@sora-test.iam.gserviceaccount.com",
+                    private_key="dummy-key",
+                )
+            )
+            await self.store.async_register_device(
+                device_id="dev_admin_printer_variants",
+                device_name="Admin Phone",
+                app_version="2.38.0",
+                platform="android",
+                fcm_token="tok_admin_variants",
+                enabled=True,
+                alert_groups=["safety", "security", "environment", "system"],
+                cooldown_seconds=0,
+                all_rooms=True,
+            )
+
+            dev_reg = dr.async_get(self.hass)
+            ent_reg = er.async_get(self.hass)
+
+            # 1. Unmerged/MQTT AMS device without via_device_id
+            dev_reg.devices["dev_ams_mqtt"] = dr.DeviceEntry(
+                id="dev_ams_mqtt",
+                identifiers={("mqtt", "ams_mqtt_1")},
+                name="AMS 1",
+            )
+            ent_reg.async_get_or_create(
+                "sensor",
+                "mqtt",
+                "ams_mqtt_temp",
+                suggested_object_id="ams_1_temperature",
+                device_id="dev_ams_mqtt",
+                original_device_class="temperature",
+            )
+            ent_reg.async_get_or_create(
+                "sensor",
+                "mqtt",
+                "ams_mqtt_hum",
+                suggested_object_id="ams_1_humidity",
+                device_id="dev_ams_mqtt",
+                original_device_class="humidity",
+            )
+
+            # 2. Device matched only by device_name ("Bambu Lab P1S")
+            dev_reg.devices["dev_p1s_mqtt"] = dr.DeviceEntry(
+                id="dev_p1s_mqtt",
+                identifiers={("mqtt", "p1s_mqtt_1")},
+                name="Bambu Lab P1S",
+            )
+            ent_reg.async_get_or_create(
+                "sensor",
+                "mqtt",
+                "p1s_custom_box_temp",
+                suggested_object_id="custom_box_temp",
+                device_id="dev_p1s_mqtt",
+                original_device_class="temperature",
+            )
+
+            # 3. Entities matched by translation_key
+            ent_reg.async_get_or_create(
+                "sensor",
+                "mqtt",
+                "custom_p1",
+                suggested_object_id="custom_p1",
+                original_device_class="temperature",
+                translation_key="nozzle_temperature",
+            )
+            ent_reg.async_get_or_create(
+                "sensor",
+                "mqtt",
+                "custom_ams_idx",
+                suggested_object_id="custom_ams_idx",
+                translation_key="humidity_index",
+            )
+
+            self.fcm.sent_messages.clear()
+
+            # Unmerged AMS temperature (drying 55°C) & dry humidity (18%) -> ZERO alerts
+            await self.engine.async_evaluate_state_change(
+                "sensor.ams_1_temperature",
+                State("sensor.ams_1_temperature", "28", {"device_class": "temperature"}),
+                State("sensor.ams_1_temperature", "55", {"device_class": "temperature"}),
+            )
+            await self.engine.async_evaluate_state_change(
+                "sensor.ams_1_humidity",
+                State("sensor.ams_1_humidity", "35", {"device_class": "humidity"}),
+                State("sensor.ams_1_humidity", "18", {"device_class": "humidity"}),
+            )
+            self.assertEqual(self.fcm.sent_messages, [])
+
+            # Unmerged AMS high humidity (56%) -> printer_3d_ams_humidity (NOT humidity)
+            await self.engine.async_evaluate_state_change(
+                "sensor.ams_1_humidity",
+                State("sensor.ams_1_humidity", "18", {"device_class": "humidity"}),
+                State("sensor.ams_1_humidity", "56", {"device_class": "humidity"}),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 1)
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["error_code"], "printer_3d_ams_humidity")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["metric_value"], "56")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["metric_unit"], "%")
+
+            # Standalone / Vietnamese / model-prefixed / device-name / translation_key sensors -> ZERO alerts
+            self.fcm.sent_messages.clear()
+            suppressed_cases = [
+                ("sensor.p1s_01p00a_temperature", "25", "62", {"device_class": "temperature"}),
+                ("sensor.x1c_nozzle_temp", "25", "220", {"device_class": "temperature"}),
+                ("sensor.ams_2_pro_temperature", "28", "55", {"device_class": "temperature"}),
+                ("sensor.may_in_3d_nhiet_do_dau_phun", "28", "215", {"device_class": "temperature"}),
+                ("sensor.ams_1_nhiet_do", "26", "50", {"device_class": "temperature"}),
+                ("sensor.ams_1_do_am", "30", "15", {"device_class": "humidity"}),
+                (
+                    "sensor.custom_sensor_t1",
+                    "28",
+                    "210",
+                    {"device_class": "temperature", "friendly_name": "Nhiệt độ đầu phun"},
+                ),
+                ("sensor.custom_box_temp", "28", "58", {"device_class": "temperature"}),
+                ("sensor.custom_p1", "28", "220", {"device_class": "temperature"}),
+                ("sensor.custom_ams_idx", "5", "4", {}),
+            ]
+            for eid, old_val, new_val, attrs in suppressed_cases:
+                await self.engine.async_evaluate_state_change(
+                    eid,
+                    State(eid, old_val, attrs),
+                    State(eid, new_val, attrs),
+                )
+            self.assertEqual(self.fcm.sent_messages, [])
+
+            # translation_key="humidity_index" at level 2 -> printer_3d_ams_humidity (metric_value="D")
+            await self.engine.async_evaluate_state_change(
+                "sensor.custom_ams_idx",
+                State("sensor.custom_ams_idx", "4"),
+                State("sensor.custom_ams_idx", "2"),
+            )
+            self.assertEqual(len(self.fcm.sent_messages), 1)
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["error_code"], "printer_3d_ams_humidity")
+            self.assertEqual(self.fcm.sent_messages[0]["data"]["metric_value"], "D")
+
+            # Non-regression: normal room sensors (including substring traps like amsterdam / dreams) MUST still alert
+            self.fcm.sent_messages.clear()
+            await self.engine.async_evaluate_state_change(
+                "sensor.living_room_temperature",
+                State("sensor.living_room_temperature", "25", {"device_class": "temperature", "friendly_name": "Cảm biến phòng khách"}),
+                State("sensor.living_room_temperature", "36", {"device_class": "temperature", "friendly_name": "Cảm biến phòng khách"}),
+            )
+            await self.engine.async_evaluate_state_change(
+                "sensor.amsterdam_temperature",
+                State("sensor.amsterdam_temperature", "25", {"device_class": "temperature", "friendly_name": "Cảm biến Amsterdam"}),
+                State("sensor.amsterdam_temperature", "36", {"device_class": "temperature", "friendly_name": "Cảm biến Amsterdam"}),
+            )
+            await self.engine.async_evaluate_state_change(
+                "sensor.dreams_humidity",
+                State("sensor.dreams_humidity", "50", {"device_class": "humidity", "friendly_name": "Cảm biến Dreams"}),
+                State("sensor.dreams_humidity", "82", {"device_class": "humidity", "friendly_name": "Cảm biến Dreams"}),
+            )
+            self.assertEqual(
+                [(m["data"]["error_code"], m["data"]["entity_id"]) for m in self.fcm.sent_messages],
+                [
+                    ("temp", "sensor.living_room_temperature"),
+                    ("temp", "sensor.amsterdam_temperature"),
+                    ("humidity", "sensor.dreams_humidity"),
+                ],
+            )
 
         asyncio.run(_run())
 

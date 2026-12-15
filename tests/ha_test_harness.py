@@ -797,6 +797,7 @@ def _install_homeassistant_stubs() -> None:
         area_id: str | None = None
         device_class: str | None = None
         original_device_class: str | None = None
+        translation_key: str | None = None
 
     class _EntityRegistryStub:
         def __init__(self) -> None:
@@ -817,6 +818,7 @@ def _install_homeassistant_stubs() -> None:
             area_id: str | None = None,
             device_class: str | None = None,
             original_device_class: str | None = None,
+            translation_key: str | None = None,
         ) -> _EntityEntryStub:
             eid = suggested_entity_id or (
                 f"{domain}.{suggested_object_id.lower()}"
@@ -832,6 +834,7 @@ def _install_homeassistant_stubs() -> None:
                 area_id=area_id,
                 device_class=device_class,
                 original_device_class=original_device_class,
+                translation_key=translation_key,
             )
             self.entities[eid] = entry
             return entry

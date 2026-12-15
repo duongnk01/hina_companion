@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 import logging
 import math
+import re
 import time
 import uuid
 from typing import Any, Callable
@@ -203,19 +204,32 @@ SOIL_MOISTURE_TOKENS = (
 PRINTER_3D_PLATFORMS: frozenset[str] = frozenset(
     {
         "bambu_lab",
+        "bambulab",
         "octoprint",
         "moonraker",
         "prusalink",
         "flashforge",
+        "klipper",
     }
 )
 PRINTER_3D_ENTITY_TOKENS = (
     "print_status",
     "current_stage",
     "nozzle_temperature",
+    "nozzle_temp",
     "bed_temperature",
+    "bed_temp",
+    "heatbed_temp",
+    "hotbed_temp",
     "chamber_temperature",
+    "chamber_temp",
+    "extruder_temp",
+    "hotend_temp",
+    "nozzle_",
+    "extruder_",
+    "hotend_",
     "ams_temperature",
+    "ams_temp",
     "ams_humidity",
     "humidity_index",
     "_tray_1",
@@ -225,7 +239,124 @@ PRINTER_3D_ENTITY_TOKENS = (
     "hms_errors",
     "print_error",
     "external_spool",
+    "bambu_",
+    "bambulab_",
+    "octoprint_",
+    "moonraker_",
+    "prusalink_",
+    "flashforge_",
+    "printer_3d",
+    "3d_printer",
+    "may_in_3d",
+    "nhiet_do_dau_phun",
+    "nhiet_do_dau_in",
+    "nhiet_do_voi_phun",
+    "nhiet_do_ban_in",
+    "nhiet_do_ban_nhiet",
+    "nhiet_do_buong_in",
+    "do_am_ams",
+    "chi_so_do_am_ams",
 )
+PRINTER_3D_TRANSLATION_KEYS: frozenset[str] = frozenset(
+    {
+        "print_status",
+        "current_stage",
+        "nozzle_temp",
+        "nozzle_temperature",
+        "target_nozzle_temp",
+        "target_nozzle_temperature",
+        "bed_temp",
+        "bed_temperature",
+        "target_bed_temp",
+        "target_bed_temperature",
+        "chamber_temp",
+        "chamber_temperature",
+        "ams_temp",
+        "ams_temperature",
+        "ams_humidity",
+        "humidity_index",
+        "ams_humidity_index",
+        "hms_errors",
+        "print_error",
+        "external_spool",
+        "active_tray",
+        "tray_1",
+        "tray_2",
+        "tray_3",
+        "tray_4",
+    }
+)
+PRINTER_3D_AMS_ENTITY_REGEX = re.compile(
+    r"(?:^|[._])ams(?:$|(?=[._0-9]))(?:[._0-9a-z]*?)_(?:humidity|humidity_index|temp|temperature|do_am|chi_so_do_am|nhiet_do|dry)\b"
+)
+PRINTER_3D_AMS_HUMIDITY_ENTITY_REGEX = re.compile(
+    r"(?:^|[._])ams(?:$|(?=[._0-9]))(?:[._0-9a-z]*?)_(?:humidity|do_am)\b"
+)
+PRINTER_3D_MODEL_ENTITY_REGEX = re.compile(
+    r"^sensor\.(?:bambu|bambulab|x1c|x1e|p1s|p1p|p2s|a1_mini|h2d|h2s)(?:_|[0-9])[_0-9a-z]*_(?:temp|temperature|humidity|nhiet_do|do_am)(?:_|\b)"
+)
+PRINTER_3D_TRAY_REGEX = re.compile(r"_tray_\d+\b")
+PRINTER_3D_DEVICE_NAME_SUBSTRINGS = (
+    "bambu",
+    "ams 1",
+    "ams 2",
+    "ams 3",
+    "ams 4",
+    "ams pro",
+    "ams ht",
+    "ams lite",
+    "external spool",
+    "3d printer",
+    "máy in 3d",
+    "may in 3d",
+    "x1 carbon",
+    "a1 mini",
+    "nhiệt độ đầu phun",
+    "nhiệt độ đầu in",
+    "nhiệt độ vòi phun",
+    "nhiệt độ bàn in",
+    "nhiệt độ bàn nhiệt",
+    "nhiệt độ buồng in",
+    "độ ẩm ams",
+    "chỉ số độ ẩm ams",
+    "nozzle temperature",
+    "bed temperature",
+    "chamber temperature",
+)
+PRINTER_3D_DEVICE_NAME_WORD_REGEX = re.compile(
+    r"(?<![a-z0-9])(?:x1c|x1e|p1s|p1p|p2s|h2d|h2s|ams)(?![a-z0-9])"
+)
+PRINTER_3D_AMS_WORD_REGEX = re.compile(r"(?<![a-z0-9])ams(?![a-z0-9])")
+PRINTER_3D_MANUFACTURER_TOKENS = (
+    "bambu",
+    "prusa",
+    "flashforge",
+    "creality",
+    "anycubic",
+    "elegoo",
+    "qidi",
+    "voron",
+    "sovol",
+    "snapmaker",
+    "octoprint",
+    "moonraker",
+)
+_AMS_HUMIDITY_INDEX_TO_LEVEL: dict[int, str] = {
+    5: "A",
+    4: "B",
+    3: "C",
+    2: "D",
+    1: "E",
+}
+_AMS_HUMIDITY_LEVEL_TO_INDEX: dict[str, int] = {
+    "A": 5,
+    "B": 4,
+    "C": 3,
+    "D": 2,
+    "E": 1,
+}
+_AMS_HUMIDITY_LETTER_REGEX = re.compile(r"^(?:(?:level|muc|mức)\s*)?([a-e])$")
+_AMS_HUMIDITY_NUMBER_REGEX = re.compile(r"-?\d+(?:\.\d+)?")
 PRINTER_3D_RUNNING_STATUSES: frozenset[str] = frozenset({"running", "printing", "prepare", "pause", "paused"})
 PRINTER_3D_ERROR_STAGES: dict[str, str] = {
     "paused_nozzle_temperature_malfunction": "thermal_fault",
@@ -519,10 +650,10 @@ _TEST_ALERT_SAMPLES_VI: dict[str, dict[str, str]] = {
     "printer_3d_ams_humidity": {
         "device_name": "[Test] AMS 1 (X1 Carbon)",
         "room_name": "Phòng làm việc",
-        "metric_value": "4",
+        "metric_value": "D",
         "metric_unit": "level",
         "error_detail": "high_humidity",
-        "custom_title": "[TEST] Độ ẩm hộp nhựa AMS cao (Mức 4) — AMS 1 (X1 Carbon)",
+        "custom_title": "[TEST] Độ ẩm hộp nhựa AMS cao (Mức D) — AMS 1 (X1 Carbon)",
         "custom_body": "[Thông báo thử nghiệm - Không phải cảnh báo thật] Kiểm tra gói hút ẩm hoặc bật sấy nhựa tại Phòng làm việc.",
     },
 }
@@ -810,10 +941,10 @@ _TEST_ALERT_SAMPLES_EN: dict[str, dict[str, str]] = {
     "printer_3d_ams_humidity": {
         "device_name": "[Test] AMS 1 (X1 Carbon)",
         "room_name": "Office",
-        "metric_value": "4",
+        "metric_value": "D",
         "metric_unit": "level",
         "error_detail": "high_humidity",
-        "custom_title": "[TEST] AMS filament box humidity high (Level 4) — AMS 1 (X1 Carbon)",
+        "custom_title": "[TEST] AMS filament box humidity high (Level D) — AMS 1 (X1 Carbon)",
         "custom_body": "[Test notification only - Not a real alert] Check desiccant packs or enable filament drying in Office.",
     },
 }
@@ -830,6 +961,8 @@ class _EntityMetadata:
     device_class: str | None
     platform: str | None = None
     has_real_device: bool = False
+    friendly_name: str = ""
+    translation_key: str | None = None
 
 
 _GROUP_SEVERITY_MAP = {
@@ -882,6 +1015,94 @@ def _parse_float(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return num if math.isfinite(num) else None
+
+
+def _parse_ams_humidity_grade(raw: Any) -> tuple[int | None, str | None]:
+    """Parse Bambu AMS humidity grade (`5=A` driest down to `1=E` wettest)."""
+    cleaned = str(raw or "").strip()
+    if not cleaned or cleaned.lower() in {"unknown", "unavailable", "none", "null"}:
+        return None, None
+    letter_match = _AMS_HUMIDITY_LETTER_REGEX.match(cleaned.lower())
+    if letter_match is not None:
+        letter = letter_match.group(1).upper()
+        return _AMS_HUMIDITY_LEVEL_TO_INDEX[letter], letter
+    num = _parse_float(cleaned)
+    if num is None:
+        num_match = _AMS_HUMIDITY_NUMBER_REGEX.search(cleaned)
+        if num_match is not None:
+            num = _parse_float(num_match.group(0))
+    if num is None:
+        return None, None
+    idx = int(round(num))
+    if 1 <= idx <= 5:
+        return idx, _AMS_HUMIDITY_INDEX_TO_LEVEL[idx]
+    return None, None
+
+
+def _matches_printer_3d_entity_id(entity_id: str) -> bool:
+    eid = (entity_id or "").strip().lower()
+    if not eid:
+        return False
+    return (
+        any(tok in eid for tok in PRINTER_3D_ENTITY_TOKENS)
+        or PRINTER_3D_AMS_ENTITY_REGEX.search(eid) is not None
+        or PRINTER_3D_MODEL_ENTITY_REGEX.search(eid) is not None
+        or PRINTER_3D_TRAY_REGEX.search(eid) is not None
+    )
+
+
+def _matches_printer_3d_text(text: str) -> bool:
+    clean = (text or "").strip().lower()
+    if not clean:
+        return False
+    return (
+        any(sub in clean for sub in PRINTER_3D_DEVICE_NAME_SUBSTRINGS)
+        or PRINTER_3D_DEVICE_NAME_WORD_REGEX.search(clean) is not None
+    )
+
+
+def _is_ams_humidity_index_entity(
+    entity_id: str,
+    entry: Any | None = None,
+    translation_key: str | None = None,
+) -> bool:
+    eid = (entity_id or "").strip().lower()
+    tk = (
+        translation_key
+        or (getattr(entry, "translation_key", None) if entry is not None else None)
+        or ""
+    ).strip().lower()
+    return (
+        "humidity_index" in eid
+        or eid.endswith("_chi_so_do_am")
+        or "chi_so_do_am_ams" in eid
+        or tk in {"humidity_index", "ams_humidity_index"}
+    )
+
+
+def _is_ams_humidity_percent_entity(
+    entity_id: str,
+    device_class: str | None,
+    entry: Any | None = None,
+    translation_key: str | None = None,
+    *,
+    is_ams_device: bool = False,
+) -> bool:
+    eid = (entity_id or "").strip().lower()
+    dc = (device_class or "").strip().lower()
+    tk = (
+        translation_key
+        or (getattr(entry, "translation_key", None) if entry is not None else None)
+        or ""
+    ).strip().lower()
+    return (
+        eid.endswith("_ams_humidity")
+        or "ams_humidity" in eid
+        or "do_am_ams" in eid
+        or PRINTER_3D_AMS_HUMIDITY_ENTITY_REGEX.search(eid) is not None
+        or (dc == "humidity" and ("ams" in eid or "filament" in eid or is_ams_device))
+        or (is_ams_device and tk == "humidity")
+    )
 
 
 class PushAlertEngine:
@@ -1302,13 +1523,15 @@ class PushAlertEngine:
         else:
             device_class = None
 
-        friendly_name = str(attrs.get("friendly_name") or entity_id)
+        raw_friendly_name = str(attrs.get("friendly_name") or "").strip()
+        friendly_name = raw_friendly_name or entity_id
         device_id = entity_id
         device_name = friendly_name
         area_id = UNASSIGNED_AREA_ID
         room_name = ""
         platform: str | None = None
         has_real_device = False
+        translation_key: str | None = None
 
         try:
             ent_reg = er.async_get(self._hass)
@@ -1319,6 +1542,9 @@ class PushAlertEngine:
                 raw_platform = getattr(ent_entry, "platform", None)
                 if isinstance(raw_platform, str) and raw_platform.strip():
                     platform = raw_platform.strip().lower()
+                raw_tk = getattr(ent_entry, "translation_key", None)
+                if isinstance(raw_tk, str) and raw_tk.strip():
+                    translation_key = raw_tk.strip().lower()
                 if ent_entry.area_id:
                     area_id = ent_entry.area_id
                 if ent_entry.device_id:
@@ -1359,6 +1585,8 @@ class PushAlertEngine:
             device_class=device_class,
             platform=platform,
             has_real_device=has_real_device,
+            friendly_name=raw_friendly_name,
+            translation_key=translation_key,
         )
 
     def _collect_device_entities(self, ha_device_id: str) -> list[Any]:
@@ -1546,8 +1774,28 @@ class PushAlertEngine:
         entries: list[Any] | None = None,
         dev_entry: Any | None = None,
     ) -> bool:
-        if meta is not None and (meta.platform or "").strip().lower() in PRINTER_3D_PLATFORMS:
-            return True
+        if meta is not None:
+            if (meta.platform or "").strip().lower() in PRINTER_3D_PLATFORMS:
+                return True
+            if (meta.translation_key or "").strip().lower() in PRINTER_3D_TRANSLATION_KEYS:
+                return True
+            if _matches_printer_3d_entity_id(meta.entity_id):
+                return True
+            if _matches_printer_3d_text(meta.device_name) or _matches_printer_3d_text(meta.friendly_name):
+                return True
+            try:
+                ent_reg = er.async_get(self._hass)
+                ent_entry = ent_reg.async_get(meta.entity_id) if ent_reg is not None else None
+            except Exception:
+                ent_entry = None
+            if ent_entry is not None:
+                if str(getattr(ent_entry, "platform", "") or "").strip().lower() in PRINTER_3D_PLATFORMS:
+                    return True
+                if _has_override_type_label(getattr(ent_entry, "labels", ()), "printer_3d"):
+                    return True
+                if str(getattr(ent_entry, "translation_key", "") or "").strip().lower() in PRINTER_3D_TRANSLATION_KEYS:
+                    return True
+
         dev_entries, dev_text = self._collect_device_context_texts(
             ha_device_id, meta=meta, entries=entries, dev_entry=dev_entry
         )
@@ -1557,7 +1805,12 @@ class PushAlertEngine:
                 return True
             if _has_override_type_label(getattr(entry, "labels", ()), "printer_3d"):
                 return True
-        if any(tok in dev_text for tok in PRINTER_3D_ENTITY_TOKENS):
+            tk = str(getattr(entry, "translation_key", "") or "").strip().lower()
+            if tk in PRINTER_3D_TRANSLATION_KEYS:
+                return True
+            if _matches_printer_3d_entity_id(str(getattr(entry, "entity_id", "") or "")):
+                return True
+        if any(tok in dev_text for tok in PRINTER_3D_ENTITY_TOKENS) or _matches_printer_3d_text(dev_text):
             return True
 
         try:
@@ -1576,10 +1829,21 @@ class PushAlertEngine:
                     return True
                 for ident in getattr(cur_dev, "identifiers", ()) or ():
                     if isinstance(ident, (list, tuple)) and ident:
-                        if str(ident[0] or "").strip().lower() in PRINTER_3D_PLATFORMS:
+                        ident_dom = str(ident[0] or "").strip().lower()
+                        if ident_dom in PRINTER_3D_PLATFORMS or "bambu" in ident_dom:
                             return True
                 mfg = str(getattr(cur_dev, "manufacturer", "") or "").lower()
-                if "bambu" in mfg:
+                if any(tok in mfg for tok in PRINTER_3D_MANUFACTURER_TOKENS):
+                    return True
+                cur_dev_text = " ".join(
+                    str(x or "")
+                    for x in (
+                        getattr(cur_dev, "name_by_user", None),
+                        getattr(cur_dev, "name", None),
+                        getattr(cur_dev, "model", None),
+                    )
+                )
+                if _matches_printer_3d_text(cur_dev_text):
                     return True
                 parent_id = getattr(cur_dev, "via_device_id", None)
                 if parent_id and parent_id not in visited:
@@ -1587,10 +1851,32 @@ class PushAlertEngine:
                     for pe in parent_entries:
                         if str(getattr(pe, "platform", "") or "").strip().lower() in PRINTER_3D_PLATFORMS:
                             return True
+                        if _has_override_type_label(getattr(pe, "labels", ()), "printer_3d"):
+                            return True
+                        if str(getattr(pe, "translation_key", "") or "").strip().lower() in PRINTER_3D_TRANSLATION_KEYS:
+                            return True
                         pe_id = str(getattr(pe, "entity_id", "") or "").lower()
-                        if any(tok in pe_id for tok in PRINTER_3D_ENTITY_TOKENS):
+                        if _matches_printer_3d_entity_id(pe_id):
                             return True
                 cursor_id = parent_id or ""
+        return False
+
+    def _is_ams_device(self, ha_device_id: str, meta: _EntityMetadata | None = None) -> bool:
+        dev_entries, dev_text = self._collect_device_context_texts(ha_device_id, meta=meta)
+        if (
+            PRINTER_3D_AMS_WORD_REGEX.search(dev_text) is not None
+            or "external spool" in dev_text
+            or "filament" in dev_text
+        ):
+            return True
+        for entry in dev_entries:
+            eid = str(getattr(entry, "entity_id", "") or "").lower()
+            if (
+                PRINTER_3D_TRAY_REGEX.search(eid) is not None
+                or PRINTER_3D_AMS_ENTITY_REGEX.search(eid) is not None
+                or _is_ams_humidity_index_entity(eid, entry)
+            ):
+                return True
         return False
 
     def _is_doorbell_device(self, ha_device_id: str, meta: _EntityMetadata) -> bool:
@@ -2666,6 +2952,13 @@ class PushAlertEngine:
             if num_val is None:
                 return
 
+            if meta.device_class in {"temperature", "humidity"} and (
+                _matches_printer_3d_entity_id(meta.entity_id)
+                or _matches_printer_3d_text(meta.device_name)
+                or _matches_printer_3d_text(meta.friendly_name)
+            ):
+                return
+
             if meta.device_class == "temperature" and self._can_deliver_alert(
                 reg_dev, "temp", meta, area_allowed
             ):
@@ -2840,8 +3133,18 @@ class PushAlertEngine:
         shared_event_id_fn: Callable[[str], str],
     ) -> None:
         eid_lower = meta.entity_id.lower()
+        try:
+            ent_reg = er.async_get(self._hass)
+            ent_entry = ent_reg.async_get(meta.entity_id) if ent_reg is not None else None
+        except Exception:
+            ent_entry = None
+        tk = (
+            meta.translation_key
+            or (getattr(ent_entry, "translation_key", None) if ent_entry is not None else None)
+            or ""
+        ).strip().lower()
 
-        if meta.domain == "sensor" and eid_lower.endswith("_print_status"):
+        if meta.domain == "sensor" and (eid_lower.endswith("_print_status") or tk == "print_status"):
             if new_str == "finish" and old_str in PRINTER_3D_RUNNING_STATUSES:
                 if self._can_deliver_alert(reg_dev, "printer_3d_finished", meta, area_allowed):
                     task_name = ""
@@ -2881,8 +3184,12 @@ class PushAlertEngine:
                 self._clear_cooldown(reg_dev.device_id, meta.device_id, meta.entity_id, "printer_3d_finished")
             return
 
-        if meta.domain == "binary_sensor" and (eid_lower.endswith("_hms_errors") or eid_lower.endswith("_print_error")):
-            detail = "hms_error" if eid_lower.endswith("_hms_errors") else "print_failed"
+        if meta.domain == "binary_sensor" and (
+            eid_lower.endswith("_hms_errors")
+            or eid_lower.endswith("_print_error")
+            or tk in {"hms_errors", "print_error"}
+        ):
+            detail = "hms_error" if (eid_lower.endswith("_hms_errors") or tk == "hms_errors") else "print_failed"
             if new_str == "on" and old_str != "on":
                 if self._can_deliver_alert(reg_dev, "printer_3d_error", meta, area_allowed):
                     await self._dispatch_if_ready(
@@ -2897,7 +3204,7 @@ class PushAlertEngine:
                 self._clear_cooldown(reg_dev.device_id, meta.device_id, meta.entity_id, "printer_3d_error")
             return
 
-        if meta.domain == "sensor" and eid_lower.endswith("_current_stage"):
+        if meta.domain == "sensor" and (eid_lower.endswith("_current_stage") or tk == "current_stage"):
             stage_detail = PRINTER_3D_ERROR_STAGES.get(new_str)
             if stage_detail is not None and old_str != new_str:
                 if self._can_deliver_alert(reg_dev, "printer_3d_error", meta, area_allowed):
@@ -2914,29 +3221,35 @@ class PushAlertEngine:
                 self._clear_cooldown(reg_dev.device_id, meta.device_id, meta.entity_id, "printer_3d_error")
             return
 
-        if meta.domain == "sensor" and eid_lower.endswith("_humidity_index"):
-            idx_val = _parse_float(new_str)
-            if idx_val is None:
+        if meta.domain == "sensor" and _is_ams_humidity_index_entity(meta.entity_id, ent_entry, tk):
+            idx_val, level = _parse_ams_humidity_grade(new_str)
+            if idx_val is None or level is None:
                 return
-            if idx_val >= 4.0:
+            if level in {"D", "E"}:
                 if self._can_deliver_alert(reg_dev, "printer_3d_ams_humidity", meta, area_allowed):
                     await self._dispatch_if_ready(
                         reg_dev=reg_dev,
                         error_code="printer_3d_ams_humidity",
                         error_detail="high_humidity",
                         meta=meta,
-                        metric_value=str(int(round(idx_val))),
+                        metric_value=level,
                         metric_unit="level",
                         area_allowed=area_allowed,
                         shared_event_id=shared_event_id_fn("printer_3d_ams_humidity"),
                     )
-            elif idx_val <= 3.0:
+            elif level in {"A", "B", "C"}:
                 self._clear_cooldown(reg_dev.device_id, meta.device_id, meta.entity_id, "printer_3d_ams_humidity")
             return
 
-        if meta.domain == "sensor" and (eid_lower.endswith("_ams_humidity") or meta.device_class == "humidity"):
+        if meta.domain == "sensor" and _is_ams_humidity_percent_entity(
+            meta.entity_id,
+            meta.device_class,
+            ent_entry,
+            tk,
+            is_ams_device=self._is_ams_device(meta.device_id, meta=meta),
+        ):
             has_idx_sibling = any(
-                str(getattr(e, "entity_id", "") or "").lower().endswith("_humidity_index")
+                _is_ams_humidity_index_entity(str(getattr(e, "entity_id", "") or ""), e)
                 for e in self._collect_device_entities(meta.device_id)
             )
             if has_idx_sibling:
