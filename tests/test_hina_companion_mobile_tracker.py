@@ -28,6 +28,9 @@ from custom_components.hina_companion.const import (  # noqa: E402
 from custom_components.hina_companion.mobile_tracker.http_view import (  # noqa: E402
     HinaMobileTrackerUpdateView,
 )
+from custom_components.hina_companion.mobile_tracker.models import (  # noqa: E402
+    MobileTrackerDevice,
+)
 
 
 class _JsonPostRequest:
@@ -284,3 +287,109 @@ class TestHinaCompanionMobileTracker(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(removed)
         mgr = self.hass.data[DOMAIN]["mobile_tracker_manager"]
         self.assertIsNone(mgr.get_device("dev_admin_001"))
+
+    async def test_location_name_override_and_clear_via_ws_and_http(self) -> None:
+        _, sora_token, _ = await self._create_family_token("lan_user", "LAN Phone")
+
+        reg_res = await dispatch_ws(
+            self.hass,
+            {
+                "id": 30,
+                "type": f"{DOMAIN}/tracker/register",
+                "device_id": "dev_lan_001",
+                "device_name": "LAN Phone",
+                "latitude": 21.0000,
+                "longitude": 105.8000,
+                "wifi_ssid": "HomeWiFi",
+                "location_name": "home",
+                "sora_token": sora_token,
+            },
+        )
+        self.assertTrue(reg_res["success"], reg_res)
+        entity_id = reg_res["result"]["entity_id"]
+        tracker_ent = self.hass._entities[entity_id]
+        self.assertEqual(tracker_ent.location_name, "home")
+
+        list_res = await dispatch_ws(
+            self.hass,
+            {"id": 31, "type": f"{DOMAIN}/tracker/list", "sora_token": sora_token},
+        )
+        self.assertTrue(list_res["success"], list_res)
+        self.assertEqual(list_res["result"]["trackers"][0]["location_name"], "home")
+
+        # Update omitting location_name (legacy v1 payload) preserves existing override
+        legacy_upd = await dispatch_ws(
+            self.hass,
+            {
+                "id": 32,
+                "type": f"{DOMAIN}/tracker/update",
+                "device_id": "dev_lan_001",
+                "battery_level": 80,
+                "sora_token": sora_token,
+            },
+        )
+        self.assertTrue(legacy_upd["success"], legacy_upd)
+        self.assertEqual(tracker_ent.location_name, "home")
+
+        # Clearing location_name and wifi_ssid with "" removes both
+        clear_upd = await dispatch_ws(
+            self.hass,
+            {
+                "id": 33,
+                "type": f"{DOMAIN}/tracker/update",
+                "device_id": "dev_lan_001",
+                "wifi_ssid": "",
+                "location_name": "",
+                "sora_token": sora_token,
+            },
+        )
+        self.assertTrue(clear_upd["success"], clear_upd)
+        self.assertIsNone(tracker_ent.location_name)
+        self.assertNotIn("wifi_ssid", tracker_ent.extra_state_attributes)
+
+        # HTTP update with mixed-case "Home" normalizes to "home"
+        view = HinaMobileTrackerUpdateView()
+        resp = await view.post(
+            _JsonPostRequest(
+                self.hass,
+                {
+                    "device_id": "dev_lan_001",
+                    "location_name": "Home",
+                    "sora_token": sora_token,
+                },
+            )
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(tracker_ent.location_name, "home")
+
+        # "unknown" clears location_name back to None
+        unk_upd = await dispatch_ws(
+            self.hass,
+            {
+                "id": 34,
+                "type": f"{DOMAIN}/tracker/update",
+                "device_id": "dev_lan_001",
+                "location_name": "unknown",
+                "sora_token": sora_token,
+            },
+        )
+        self.assertTrue(unk_upd["success"], unk_upd)
+        self.assertIsNone(tracker_ent.location_name)
+
+        # Set back to "home" and verify storage round-trip
+        set_upd = await dispatch_ws(
+            self.hass,
+            {
+                "id": 35,
+                "type": f"{DOMAIN}/tracker/update",
+                "device_id": "dev_lan_001",
+                "location_name": "home",
+                "sora_token": sora_token,
+            },
+        )
+        self.assertTrue(set_upd["success"], set_upd)
+        mgr = self.hass.data[DOMAIN]["mobile_tracker_manager"]
+        dev = mgr.get_device("dev_lan_001")
+        self.assertIsNotNone(dev)
+        restored = MobileTrackerDevice.from_dict(dev.to_storage_dict())
+        self.assertEqual(restored.location_name, "home")

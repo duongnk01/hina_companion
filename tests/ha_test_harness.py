@@ -1145,6 +1145,10 @@ def _install_homeassistant_stubs() -> None:
         def location_accuracy(self) -> int:
             return 0
 
+        @property
+        def location_name(self) -> str | None:
+            return None
+
     device_tracker_mod.SourceType = SourceType
     device_tracker_mod.TrackerEntity = TrackerEntity
 

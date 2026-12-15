@@ -3,7 +3,7 @@
 import re
 
 DOMAIN = "hina_companion"
-VERSION = "2.12.0"
+VERSION = "2.13.0"
 API_VERSION = 1
 
 CLOUD_SYNC_SCHEMA_VERSION = 1
@@ -37,7 +37,7 @@ PLATFORMS: tuple[str, ...] = (
     "binary_sensor",
 )
 
-MOBILE_TRACKER_SCHEMA_VERSION = 1
+MOBILE_TRACKER_SCHEMA_VERSION = 2
 MOBILE_TRACKER_STORAGE_VERSION = 1
 MOBILE_TRACKER_STORAGE_KEY = f"{DOMAIN}.mobile_trackers"
 MOBILE_TRACKER_HTTP_UPDATE_URL = f"/api/{DOMAIN}/tracker/update"

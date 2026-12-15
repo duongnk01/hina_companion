@@ -25,6 +25,7 @@ from .models import (
     MobileTrackerValidationError,
     build_tracker_device_identifier,
     parse_tracker_device_id_from_identifier,
+    sanitize_location_name,
     sanitize_optional_text,
     validate_battery_level,
     validate_gps_accuracy,
@@ -186,6 +187,7 @@ class MobileTrackerStoreManager:
         battery_level: Any = None,
         is_charging: Any = None,
         wifi_ssid: Any = None,
+        location_name: Any = None,
         speed: Any = None,
         course: Any = None,
         altitude: Any = None,
@@ -209,6 +211,7 @@ class MobileTrackerStoreManager:
         )
         charging_val = bool(is_charging) if isinstance(is_charging, bool) else None
         ssid_val = sanitize_optional_text(wifi_ssid)
+        loc_name_val = sanitize_location_name(location_name)
         clean_platform = (platform or "android").strip().lower() or "android"
         default_name = (
             "iOS Device" if clean_platform in {"ios", "apple", "ipados"} else "Android Device"
@@ -242,6 +245,11 @@ class MobileTrackerStoreManager:
                 else (existing.is_charging if existing else None)
             )
             resolved_ssid = ssid_val if wifi_ssid is not None else (existing.wifi_ssid if existing else None)
+            resolved_location_name = (
+                loc_name_val
+                if location_name is not None
+                else (existing.location_name if existing else None)
+            )
             resolved_speed = spd if spd is not None else (existing.speed if existing else None)
             resolved_course = crs if crs is not None else (existing.course if existing else None)
             resolved_alt = alt if alt is not None else (existing.altitude if existing else None)
@@ -263,6 +271,7 @@ class MobileTrackerStoreManager:
                 battery_level=resolved_batt,
                 is_charging=resolved_charging,
                 wifi_ssid=resolved_ssid,
+                location_name=resolved_location_name,
                 speed=resolved_speed,
                 course=resolved_course,
                 altitude=resolved_alt,
@@ -289,6 +298,7 @@ class MobileTrackerStoreManager:
         battery_level: Any = None,
         is_charging: Any = None,
         wifi_ssid: Any = None,
+        location_name: Any = None,
         speed: Any = None,
         course: Any = None,
         altitude: Any = None,
@@ -315,6 +325,8 @@ class MobileTrackerStoreManager:
         charging_val = bool(is_charging) if isinstance(is_charging, bool) else None
         ssid_provided = wifi_ssid is not None
         ssid_val = sanitize_optional_text(wifi_ssid)
+        location_name_provided = location_name is not None
+        loc_name_val = sanitize_location_name(location_name)
         now = _now_ms()
 
         async with self._lock:
@@ -340,6 +352,8 @@ class MobileTrackerStoreManager:
                 dev.is_charging = charging_val
             if ssid_provided:
                 dev.wifi_ssid = ssid_val
+            if location_name_provided:
+                dev.location_name = loc_name_val
             if spd is not None:
                 dev.speed = spd
             if crs is not None:

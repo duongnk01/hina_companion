@@ -589,7 +589,7 @@ _TEST_ALERT_SAMPLES_VI: dict[str, dict[str, str]] = {
         "metric_value": "1",
         "metric_unit": "Đèn phòng khách",
         "error_detail": "device_control:no_response",
-        "custom_title": "[TEST] Điều khiển thất bại – Đèn phòng khách",
+        "custom_title": "[TEST] Điều khiển thất bại",
         "custom_body": "[Thông báo thử nghiệm - Không phải cảnh báo thật] Đèn phòng khách (Phòng khách): Thiết bị không phản hồi.",
     },
     "device_offline": {
@@ -625,7 +625,7 @@ _TEST_ALERT_SAMPLES_VI: dict[str, dict[str, str]] = {
         "metric_value": "10",
         "metric_unit": "%",
         "error_detail": "main_brush",
-        "custom_title": "[TEST] Nhắc vệ sinh / thay chổi chính – Robot hút bụi",
+        "custom_title": "[TEST] Nhắc vệ sinh / thay chổi chính",
         "custom_body": "[Thông báo thử nghiệm - Không phải cảnh báo thật] Tuổi thọ chổi chính của Robot hút bụi (Phòng khách) còn 10%.",
     },
     "vacuum_dock_maintenance": {
@@ -634,7 +634,7 @@ _TEST_ALERT_SAMPLES_VI: dict[str, dict[str, str]] = {
         "metric_value": "",
         "metric_unit": "",
         "error_detail": "dirty_water_full",
-        "custom_title": "[TEST] Đầy bình nước bẩn – Trạm Robot hút bụi",
+        "custom_title": "[TEST] Đầy bình nước bẩn",
         "custom_body": "[Thông báo thử nghiệm - Không phải cảnh báo thật] Bình nước bẩn tại trạm dock Robot hút bụi (Phòng khách) đã đầy, cần đổ.",
     },
     "water_level_overflow": {
@@ -898,7 +898,7 @@ _TEST_ALERT_SAMPLES_EN: dict[str, dict[str, str]] = {
         "metric_value": "1",
         "metric_unit": "Living Room Light",
         "error_detail": "device_control:no_response",
-        "custom_title": "[TEST] Control failed – Living Room Light",
+        "custom_title": "[TEST] Control failed",
         "custom_body": "[Test notification only - Not a real alert] Living Room Light (Living Room): Device did not respond.",
     },
     "device_offline": {
@@ -934,7 +934,7 @@ _TEST_ALERT_SAMPLES_EN: dict[str, dict[str, str]] = {
         "metric_value": "10",
         "metric_unit": "%",
         "error_detail": "main_brush",
-        "custom_title": "[TEST] Main brush maintenance – Robot Vacuum",
+        "custom_title": "[TEST] Main brush maintenance",
         "custom_body": "[Test notification only - Not a real alert] Main brush life for Robot Vacuum (Living Room) is down to 10%.",
     },
     "vacuum_dock_maintenance": {
@@ -943,7 +943,7 @@ _TEST_ALERT_SAMPLES_EN: dict[str, dict[str, str]] = {
         "metric_value": "",
         "metric_unit": "",
         "error_detail": "dirty_water_full",
-        "custom_title": "[TEST] Dirty water tank full – Robot Vacuum",
+        "custom_title": "[TEST] Dirty water tank full",
         "custom_body": "[Test notification only - Not a real alert] Dirty water tank at Robot Vacuum dock (Living Room) is full and needs emptying.",
     },
     "water_level_overflow": {

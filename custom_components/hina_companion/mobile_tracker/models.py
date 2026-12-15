@@ -121,6 +121,19 @@ def sanitize_optional_text(value: Any, *, max_len: int = 160) -> str | None:
     return clean[:max_len]
 
 
+def sanitize_location_name(value: Any) -> str | None:
+    """Normalize optional explicit location override (e.g. 'home')."""
+    clean = sanitize_optional_text(value, max_len=64)
+    if clean is None:
+        return None
+    lowered = clean.lower()
+    if lowered in {"unknown", "unavailable"}:
+        return None
+    if lowered in {"home", "not_home"}:
+        return lowered
+    return clean
+
+
 @dataclass(slots=True)
 class MobileTrackerDevice:
     """Registered client phone/tablet device exposed as HA `device_tracker` + sensors."""
@@ -141,6 +154,7 @@ class MobileTrackerDevice:
     battery_level: int | None = None
     is_charging: bool | None = None
     wifi_ssid: str | None = None
+    location_name: str | None = None
     speed: float | None = None
     course: float | None = None
     altitude: float | None = None
@@ -190,6 +204,7 @@ class MobileTrackerDevice:
                 bool(data["is_charging"]) if data.get("is_charging") is not None else None
             ),
             wifi_ssid=sanitize_optional_text(data.get("wifi_ssid")),
+            location_name=sanitize_location_name(data.get("location_name")),
             speed=(float(data["speed"]) if data.get("speed") is not None else None),
             course=(float(data["course"]) if data.get("course") is not None else None),
             altitude=(float(data["altitude"]) if data.get("altitude") is not None else None),
@@ -218,6 +233,7 @@ class MobileTrackerDevice:
             "battery_level": self.battery_level,
             "is_charging": self.is_charging,
             "wifi_ssid": self.wifi_ssid,
+            "location_name": self.location_name,
             "speed": self.speed,
             "course": self.course,
             "altitude": self.altitude,
@@ -256,6 +272,7 @@ class MobileTrackerDevice:
             "battery_level": self.battery_level,
             "is_charging": self.is_charging,
             "wifi_ssid": self.wifi_ssid,
+            "location_name": self.location_name,
             "speed": self.speed,
             "course": self.course,
             "registered_at": self.registered_at,

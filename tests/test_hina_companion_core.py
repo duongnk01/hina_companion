@@ -28,6 +28,7 @@ from tests.ha_test_harness import (  # noqa: E402
     dispatch_ws,
 )
 from custom_components.hina_companion.const import (  # noqa: E402
+    MOBILE_TRACKER_SCHEMA_VERSION,
     PUSH_ALERT_GROUPS,
     PUSH_MANDATORY_ALERT_TYPES,
     PUSH_MANDATORY_GROUPS,
@@ -104,7 +105,11 @@ class TestHinaCompanionCore(unittest.IsolatedAsyncioTestCase):
                     "control_failure": True,
                     "apns_supported": True,
                 },
-                "mobile_tracker": {"enabled": True, "schema_version": 1, "http_update": True},
+                "mobile_tracker": {
+                    "enabled": True,
+                    "schema_version": MOBILE_TRACKER_SCHEMA_VERSION,
+                    "http_update": True,
+                },
             },
         )
 

@@ -122,7 +122,7 @@ class HinaMobileDeviceTracker(TrackerEntity):
 
     @property
     def location_name(self) -> str | None:
-        return None
+        return self._current().location_name
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

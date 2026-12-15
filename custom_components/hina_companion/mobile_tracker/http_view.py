@@ -112,6 +112,7 @@ class HinaMobileTrackerUpdateView(HomeAssistantView):
                 battery_level=body.get("battery_level"),
                 is_charging=body.get("is_charging"),
                 wifi_ssid=body.get("wifi_ssid"),
+                location_name=body.get("location_name"),
                 speed=body.get("speed"),
                 course=body.get("course"),
                 altitude=body.get("altitude"),
