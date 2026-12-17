@@ -1,6 +1,11 @@
 {
   "domain": "hina_companion",
   "name": "Hina Companion",
+  "categories": [
+    "presence_location.phones_companion_apps",
+    "messaging_notifications.push_notifications",
+    "buttons_remotes"
+  ],
   "codeowners": ["@duongnk01"],
   "config_flow": true,
   "dependencies": ["websocket_api", "http", "panel_custom"],
