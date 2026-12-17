@@ -91,6 +91,7 @@ class _RecordingFcmClient(FcmHttpV1Client):
         locale: str = "vi",
         apns_title: str | None = None,
         apns_body: str | None = None,
+        collapse_key: str | None = None,
     ) -> FcmSendResult:
         self.sent_messages.append(
             {"token": fcm_token, "data": dict(data), "platform": platform, "locale": locale}

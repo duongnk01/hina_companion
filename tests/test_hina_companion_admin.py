@@ -249,6 +249,7 @@ class TestHinaCompanionAdmin(unittest.IsolatedAsyncioTestCase):
                 locale: str = "vi",
                 apns_title: str | None = None,
                 apns_body: str | None = None,
+                collapse_key: str | None = None,
             ) -> FcmSendResult:
                 sent_calls.append(
                     {
