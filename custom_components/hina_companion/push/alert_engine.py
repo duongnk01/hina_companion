@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 import math
 import re
@@ -18,7 +18,11 @@ from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
 )
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_change
+try:
+    from homeassistant.util import dt as dt_util
+except ImportError:  # pragma: no cover - fallback when minimal HA stubs lack util.dt
+    dt_util = None  # type: ignore[assignment]
 
 from ..const import (
     DOMAIN,
@@ -30,6 +34,8 @@ from ..const import (
     PUSH_CONTROL_FAILURE_SCENARIO_DEDUP_SECONDS,
     PUSH_CONTROL_FAILURE_VALID_KINDS,
     PUSH_CONTROL_FAILURE_VALID_REASONS,
+    PUSH_ERROR_WEATHER_ADVISORY,
+    PUSH_GROUP_ASSISTANT,
     PUSH_GROUP_ENVIRONMENT,
     PUSH_GROUP_MAINTENANCE,
     PUSH_GROUP_SAFETY,
@@ -46,6 +52,10 @@ from ..const import (
     PUSH_VACUUM_CONSUMABLE_LOW_THRESHOLD,
     PUSH_VACUUM_CONSUMABLE_RECOVERY_HYSTERESIS,
     PUSH_WATER_LEVEL_RECOVERY_HYSTERESIS,
+    PUSH_WEATHER_ADVISORY_COLLAPSE_KEY,
+    PUSH_WEATHER_ADVISORY_HOUR,
+    PUSH_WEATHER_ADVISORY_MINUTE,
+    PUSH_WEATHER_ADVISORY_TTL_SECONDS,
     UNASSIGNED_AREA_ID,
 )
 from .control_failure_monitor import sanitize_entity_name
@@ -700,6 +710,15 @@ _TEST_ALERT_SAMPLES_VI: dict[str, dict[str, str]] = {
         "custom_title": "[TEST] Độ ẩm hộp nhựa AMS cao (Mức D) — AMS 1 (X1 Carbon)",
         "custom_body": "[Thông báo thử nghiệm - Không phải cảnh báo thật] Kiểm tra gói hút ẩm hoặc bật sấy nhựa tại Phòng làm việc.",
     },
+    "weather_advisory": {
+        "device_name": "Trợ lý Sora",
+        "room_name": "Ngoài trời",
+        "metric_value": "7",
+        "metric_unit": "UV",
+        "error_detail": "high_uv",
+        "custom_title": "[TEST] Trợ lý Sora nhắc nắng gắt",
+        "custom_body": "[Thông báo thử nghiệm - Không phải cảnh báo thật] Chỉ số UV dự kiến đạt 7, nhớ mang mũ/nón và kem chống nắng khi ra ngoài nhé!",
+    },
 }
 
 _TEST_ALERT_SAMPLES_EN: dict[str, dict[str, str]] = {
@@ -1009,6 +1028,15 @@ _TEST_ALERT_SAMPLES_EN: dict[str, dict[str, str]] = {
         "custom_title": "[TEST] AMS filament box humidity high (Level D) — AMS 1 (X1 Carbon)",
         "custom_body": "[Test notification only - Not a real alert] Check desiccant packs or enable filament drying in Office.",
     },
+    "weather_advisory": {
+        "device_name": "Sora Assistant",
+        "room_name": "Outside",
+        "metric_value": "7",
+        "metric_unit": "UV",
+        "error_detail": "high_uv",
+        "custom_title": "[TEST] Sora Assistant UV Note",
+        "custom_body": "[Test notification only - Not a real alert] UV index could reach 7 today — pack a hat and sunscreen before stepping out!",
+    },
 }
 
 
@@ -1033,6 +1061,7 @@ _GROUP_SEVERITY_MAP = {
     PUSH_GROUP_ENVIRONMENT: "environment",
     PUSH_GROUP_MAINTENANCE: "maintenance",
     PUSH_GROUP_SYSTEM: "system",
+    PUSH_GROUP_ASSISTANT: "assistant",
 }
 
 
@@ -1122,6 +1151,125 @@ def _parse_float(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return num if math.isfinite(num) else None
+
+
+_WEATHER_PRIORITY_TOKENS = ("home", "local", "hanoi", "weather", "forecast")
+_WEATHER_INVALID_STATES = frozenset({"", "unknown", "unavailable", "none", "null"})
+_WEATHER_STORM_CONDITIONS = frozenset({"lightning", "lightning-rainy", "hail", "exceptional"})
+_WEATHER_COLD_CONDITIONS = frozenset({"snowy", "snowy-rainy"})
+_WEATHER_NICE_SUNNY_CONDITIONS = frozenset({"sunny", "clear-night"})
+_WEATHER_CLOUDY_MILD_CONDITIONS = frozenset({"partlycloudy", "cloudy", "windy", "windy-variant"})
+
+
+def _pick_primary_weather_entity(hass: HomeAssistant) -> State | None:
+    """Select the primary Home Assistant `weather.*` entity matching client priority."""
+    candidates: list[State] = []
+    for st in hass.states.async_all("weather"):
+        state_val = str(getattr(st, "state", "") or "").strip().lower()
+        if state_val in _WEATHER_INVALID_STATES:
+            continue
+        candidates.append(st)
+    if not candidates:
+        return None
+
+    def _sort_key(st: State) -> tuple[int, str]:
+        eid_lower = st.entity_id.lower()
+        prio = 0 if any(tok in eid_lower for tok in _WEATHER_PRIORITY_TOKENS) else 1
+        return (prio, eid_lower)
+
+    candidates.sort(key=_sort_key)
+    return candidates[0]
+
+
+def _normalize_temp_c(value: float | None, unit: str | None) -> float | None:
+    if value is None:
+        return None
+    clean_unit = (unit or "").strip().lower()
+    if "f" in clean_unit:
+        return (value - 32.0) * 5.0 / 9.0
+    return value
+
+
+def _normalize_wind_kmh(value: float | None, unit: str | None) -> float | None:
+    if value is None:
+        return None
+    clean_unit = (unit or "").strip().lower()
+    if clean_unit == "m/s":
+        return value * 3.6
+    if clean_unit == "mph":
+        return value * 1.60934
+    if clean_unit in {"kn", "kt", "kts"}:
+        return value * 1.852
+    return value
+
+
+def _format_metric_number(value: float | None) -> str:
+    if value is None:
+        return ""
+    rounded = round(value)
+    if abs(value - rounded) < 0.05:
+        return str(int(rounded))
+    return f"{value:.1f}".rstrip("0").rstrip(".")
+
+
+def _classify_daily_weather(
+    *,
+    condition: str,
+    temp_max_c: float | None,
+    temp_min_c: float | None,
+    uv_max: float | None,
+    wind_kmh: float | None,
+    precip_mm: float | None,
+    precip_prob: float | None,
+) -> tuple[str, str, str]:
+    """Return `(error_detail, metric_value, metric_unit)` for the daily weather state."""
+    cond = (condition or "").strip().lower()
+    if cond in _WEATHER_STORM_CONDITIONS or (wind_kmh is not None and wind_kmh >= 50.0):
+        if wind_kmh is not None and wind_kmh >= 50.0:
+            return ("storm", _format_metric_number(wind_kmh), "km/h")
+        if temp_max_c is not None:
+            return ("storm", _format_metric_number(temp_max_c), "°C")
+        return ("storm", "", "")
+
+    if cond == "pouring" or (precip_mm is not None and precip_mm >= 20.0):
+        if precip_mm is not None and precip_mm > 0:
+            return ("heavy_rain", _format_metric_number(precip_mm), "mm")
+        if precip_prob is not None and precip_prob > 0:
+            return ("heavy_rain", _format_metric_number(precip_prob), "%")
+        if temp_max_c is not None:
+            return ("heavy_rain", _format_metric_number(temp_max_c), "°C")
+        return ("heavy_rain", "", "")
+
+    if cond == "rainy" or (precip_prob is not None and precip_prob >= 60.0) or (precip_mm is not None and precip_mm >= 2.0):
+        if precip_prob is not None and precip_prob >= 60.0:
+            return ("rain", _format_metric_number(precip_prob), "%")
+        if precip_mm is not None and precip_mm > 0:
+            return ("rain", _format_metric_number(precip_mm), "mm")
+        if temp_max_c is not None:
+            return ("rain", _format_metric_number(temp_max_c), "°C")
+        return ("rain", "", "")
+
+    if temp_max_c is not None and (temp_max_c >= 35.0 or (cond == "sunny" and temp_max_c >= 33.0)):
+        return ("extreme_heat", _format_metric_number(temp_max_c), "°C")
+
+    if uv_max is not None and (uv_max >= 8.0 or (cond == "sunny" and uv_max >= 6.0)):
+        return ("high_uv", _format_metric_number(uv_max), "UV")
+
+    if cond in _WEATHER_COLD_CONDITIONS or (temp_min_c is not None and temp_min_c <= 15.0):
+        if temp_min_c is not None:
+            return ("cold", _format_metric_number(temp_min_c), "°C")
+        return ("cold", "", "")
+
+    temp_display = temp_max_c if temp_max_c is not None else temp_min_c
+    val = _format_metric_number(temp_display)
+    unit = "°C" if val else ""
+    if cond in _WEATHER_NICE_SUNNY_CONDITIONS:
+        return ("nice_sunny", val, unit)
+    if cond in _WEATHER_CLOUDY_MILD_CONDITIONS:
+        return ("cloudy_mild", val, unit)
+    if cond == "fog":
+        return ("fog_mild", val, unit)
+    return ("mild", val, unit)
 
 
 def _parse_ams_humidity_grade(raw: Any) -> tuple[int | None, str | None]:
@@ -1240,6 +1388,8 @@ class PushAlertEngine:
         self._started_at_monotonic: float = time.monotonic()
         self._unsub_state: Callable[[], None] | None = None
         self._unsub_auth: Callable[[], None] | None = None
+        self._unsub_weather_daily: Callable[[], None] | None = None
+        self._last_weather_advisory_date: str | None = None
         # (registered_device_id, ha_device_id, entity_id, error_code) -> epoch_seconds
         self._last_sent_at: dict[tuple[str, str, str, str], float] = {}
         # (registered_device_id, entity_id) -> cancel callback
@@ -1282,6 +1432,14 @@ class PushAlertEngine:
                 EVENT_AUTH_UPDATED,
                 self._handle_auth_updated,
             )
+        if self._unsub_weather_daily is None:
+            self._unsub_weather_daily = async_track_time_change(
+                self._hass,
+                self._handle_daily_weather_tick,
+                hour=PUSH_WEATHER_ADVISORY_HOUR,
+                minute=PUSH_WEATHER_ADVISORY_MINUTE,
+                second=0,
+            )
 
     def stop(self) -> None:
         """Unsubscribe from HA events and cancel all pending timers."""
@@ -1291,6 +1449,9 @@ class PushAlertEngine:
         if self._unsub_auth is not None:
             self._unsub_auth()
             self._unsub_auth = None
+        if self._unsub_weather_daily is not None:
+            self._unsub_weather_daily()
+            self._unsub_weather_daily = None
         for cancel in list(self._door_timers.values()):
             cancel()
         self._door_timers.clear()
@@ -3874,6 +4035,9 @@ class PushAlertEngine:
         opt_in_required: bool = False,
         shared_event_id: str | None = None,
         skip_history_record: bool = False,
+        ttl_seconds: int = 300,
+        collapse_key: str | None = None,
+        high_priority: bool | None = None,
     ) -> FcmSendResult | None:
         group = error_code_to_group(error_code) or PUSH_GROUP_ENVIRONMENT
         if group not in PUSH_MANDATORY_GROUPS:
@@ -3957,13 +4121,20 @@ class PushAlertEngine:
                     visibility="policy",
                 )
             )
+        effective_high_priority = (
+            (severity in {"critical", "security"})
+            if high_priority is None
+            else bool(high_priority)
+        )
         result = await self._fcm_client.async_send_data_message(
             config,
             fcm_token=reg_dev.fcm_token,
             data=payload,
-            high_priority=(severity in {"critical", "security"}),
+            high_priority=effective_high_priority,
+            ttl_seconds=ttl_seconds,
             platform=reg_dev.platform,
             locale=reg_dev.locale,
+            collapse_key=collapse_key,
         )
         await self._store.async_mark_push_result(
             reg_dev.device_id,
@@ -3972,6 +4143,132 @@ class PushAlertEngine:
             remove_if_unregistered=result.should_remove_token,
         )
         return result
+
+    @callback
+    def _handle_daily_weather_tick(self, _now: Any = None) -> None:
+        """Trigger the daily 07:00 Sora Assistant weather advisory evaluation."""
+        self._hass.async_create_task(self.async_evaluate_daily_weather_advisory())
+
+    async def async_evaluate_daily_weather_advisory(self) -> bool:
+        """Evaluate today's weather once per local day and push silently to eligible devices."""
+        now_local = dt_util.now() if dt_util is not None else datetime.now().astimezone()
+        today_str = now_local.date().isoformat()
+        if self._last_weather_advisory_date == today_str:
+            return False
+
+        weather_state = _pick_primary_weather_entity(self._hass)
+        if weather_state is None:
+            return False
+
+        config = self._store.get_config()
+        if config is None:
+            return False
+
+        attrs = getattr(weather_state, "attributes", {}) or {}
+        temp_unit = str(attrs.get("temperature_unit") or "°C")
+        wind_unit = str(attrs.get("wind_speed_unit") or "km/h")
+        condition = str(getattr(weather_state, "state", "") or "").strip().lower()
+        cur_temp = _normalize_temp_c(_parse_float(attrs.get("temperature")), temp_unit)
+        cur_wind = _normalize_wind_kmh(_parse_float(attrs.get("wind_speed")), wind_unit)
+        cur_uv = _parse_float(attrs.get("uv_index"))
+
+        temp_max_c = cur_temp
+        temp_min_c = cur_temp
+        uv_max = cur_uv
+        wind_kmh = cur_wind
+        precip_mm: float | None = None
+        precip_prob: float | None = None
+
+        try:
+            response = await self._hass.services.async_call(
+                "weather",
+                "get_forecasts",
+                {"entity_id": weather_state.entity_id, "type": "daily"},
+                blocking=True,
+                return_response=True,
+            )
+            if isinstance(response, dict):
+                entity_data = response.get(weather_state.entity_id)
+                forecasts = entity_data.get("forecast") if isinstance(entity_data, dict) else None
+                if isinstance(forecasts, list) and forecasts and isinstance(forecasts[0], dict):
+                    fc = forecasts[0]
+                    fc_cond = str(fc.get("condition") or "").strip().lower()
+                    if fc_cond and fc_cond not in _WEATHER_INVALID_STATES:
+                        condition = fc_cond
+                    fc_max = _normalize_temp_c(_parse_float(fc.get("temperature")), temp_unit)
+                    if fc_max is not None:
+                        temp_max_c = fc_max
+                    fc_min = _normalize_temp_c(_parse_float(fc.get("templow")), temp_unit)
+                    if fc_min is not None:
+                        temp_min_c = fc_min
+                    elif fc_max is not None:
+                        temp_min_c = fc_max
+                    fc_uv = _parse_float(fc.get("uv_index"))
+                    if fc_uv is not None:
+                        uv_max = fc_uv
+                    fc_wind = _normalize_wind_kmh(_parse_float(fc.get("wind_speed")), wind_unit)
+                    if fc_wind is not None:
+                        wind_kmh = fc_wind
+                    precip_mm = _parse_float(fc.get("precipitation"))
+                    precip_prob = _parse_float(fc.get("precipitation_probability"))
+        except Exception as err:
+            _LOGGER.debug(
+                "weather.get_forecasts fallback to current state for %s: %s",
+                weather_state.entity_id,
+                err,
+            )
+
+        detail, metric_val, metric_unit = _classify_daily_weather(
+            condition=condition,
+            temp_max_c=temp_max_c,
+            temp_min_c=temp_min_c,
+            uv_max=uv_max,
+            wind_kmh=wind_kmh,
+            precip_mm=precip_mm,
+            precip_prob=precip_prob,
+        )
+        self._last_weather_advisory_date = today_str
+
+        friendly_name = str(attrs.get("friendly_name") or "").strip() or weather_state.entity_id
+        meta = _EntityMetadata(
+            entity_id=weather_state.entity_id,
+            domain="weather",
+            device_id="",
+            device_name="Trợ lý Sora",
+            area_id=UNASSIGNED_AREA_ID,
+            room_name="",
+            device_class=None,
+            platform=None,
+            has_real_device=False,
+            friendly_name=friendly_name,
+        )
+        shared_event_id = f"weather_{today_str}_{uuid.uuid4().hex[:8]}"
+        sent_any = False
+        for reg_dev in self._store.list_devices():
+            if not reg_dev.enabled or not reg_dev.fcm_token:
+                continue
+            is_active, _, _ = await self._async_resolve_live_auth(reg_dev)
+            if not is_active:
+                continue
+            if not self._can_deliver_alert(reg_dev, PUSH_ERROR_WEATHER_ADVISORY, meta, True):
+                continue
+            send_res = await self._dispatch_if_ready(
+                reg_dev=reg_dev,
+                error_code=PUSH_ERROR_WEATHER_ADVISORY,
+                meta=meta,
+                error_detail=detail,
+                metric_value=metric_val,
+                metric_unit=metric_unit,
+                area_allowed=True,
+                shared_event_id=shared_event_id,
+                skip_history_record=True,
+                ttl_seconds=PUSH_WEATHER_ADVISORY_TTL_SECONDS,
+                collapse_key=PUSH_WEATHER_ADVISORY_COLLAPSE_KEY,
+                high_priority=(detail in {"storm", "heavy_rain"}),
+            )
+            if send_res is not None and send_res.success:
+                sent_any = True
+        return sent_any
 
     async def async_send_test_push(
         self,
@@ -4149,7 +4446,11 @@ class PushAlertEngine:
                 "triggered_at_epoch_ms": str(now_ms),
                 "is_test": "false",
             }
-            if self._history_store is not None and not recorded_history:
+            if (
+                self._history_store is not None
+                and not recorded_history
+                and clean_code != PUSH_ERROR_WEATHER_ADVISORY
+            ):
                 recorded_history = True
                 target_user = (
                     build_push_user_key(targets[0].ha_user_id, targets[0].sora_account_id)
@@ -4178,13 +4479,20 @@ class PushAlertEngine:
                         target_user_key=target_user,
                     )
                 )
+            is_weather_test = clean_code == PUSH_ERROR_WEATHER_ADVISORY
             res = await self._fcm_client.async_send_data_message(
                 config,
                 fcm_token=reg_dev.fcm_token,
                 data=payload,
-                high_priority=(severity in {"critical", "security"}),
+                high_priority=(
+                    (sample["error_detail"] in {"storm", "heavy_rain"})
+                    if is_weather_test
+                    else (severity in {"critical", "security"})
+                ),
+                ttl_seconds=PUSH_WEATHER_ADVISORY_TTL_SECONDS if is_weather_test else 300,
                 platform=reg_dev.platform,
                 locale=effective_locale,
+                collapse_key=PUSH_WEATHER_ADVISORY_COLLAPSE_KEY if is_weather_test else None,
             )
             await self._store.async_mark_push_result(
                 reg_dev.device_id,

@@ -174,6 +174,7 @@ class HinaCompanionPanel extends HTMLElement {
           environment: "room_scoped",
           maintenance: "room_scoped",
           system: "room_scoped",
+          assistant: "all_users",
         },
         home_mandatory_groups: { safety: true },
         home_mandatory_muted_until: {},
@@ -1330,6 +1331,7 @@ class HinaCompanionPanel extends HTMLElement {
         environment: "room_scoped",
         maintenance: "room_scoped",
         system: "room_scoped",
+        assistant: "all_users",
       },
       home_mandatory_groups: { safety: true },
       offline_delay_minutes: 15,
@@ -1411,6 +1413,15 @@ class HinaCompanionPanel extends HTMLElement {
           ["printer_3d_finished", "Máy in 3D: In hoàn tất"],
           ["printer_3d_error", "Máy in 3D: Lỗi HMS / Hết nhựa"],
           ["printer_3d_ams_humidity", "Máy in 3D: Độ ẩm hộp nhựa AMS cao"],
+        ],
+      },
+      {
+        key: "assistant",
+        label: "Trợ lý Sora",
+        desc: "Nhắc nhở thời tiết ngoài trời hằng ngày lúc 07:00 (im lặng trên Notification Centre)",
+        mandatory: false,
+        codes: [
+          ["weather_advisory", "Nhắc thời tiết ngoài trời (07:00)"],
         ],
       },
     ];

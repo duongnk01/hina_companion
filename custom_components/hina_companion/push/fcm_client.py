@@ -58,6 +58,7 @@ _APNS_TITLES_VI: dict[str, str] = {
     "printer_3d_finished": "Máy in 3D đã hoàn tất",
     "printer_3d_error": "Máy in 3D gặp lỗi",
     "printer_3d_ams_humidity": "Độ ẩm hộp AMS tăng cao",
+    "weather_advisory": "Nhắc thời tiết hôm nay",
     "test": "Thông báo thử nghiệm",
     "custom": "Thông báo từ nhà thông minh",
 }
@@ -97,6 +98,7 @@ _APNS_TITLES_EN: dict[str, str] = {
     "printer_3d_finished": "3D Print Finished",
     "printer_3d_error": "3D Printer Error",
     "printer_3d_ams_humidity": "AMS Humidity High",
+    "weather_advisory": "Today's Weather Note",
     "test": "Test Notification",
     "custom": "SmartHome Notification",
 }
@@ -155,20 +157,25 @@ def build_fcm_v1_payload(
     apns_title: str | None = None,
     apns_body: str | None = None,
     now_seconds: int | None = None,
+    collapse_key: str | None = None,
 ) -> dict[str, Any]:
     """Assemble FCM HTTP v1 payload with Android config and optional Apple APNs block."""
     clean_token = (fcm_token or "").strip()
     effective_ttl = max(30, int(ttl_seconds))
+    clean_collapse_key = (collapse_key or "").strip()
     str_data = {
         str(k): ("" if v is None else str(v))
         for k, v in data.items()
     }
+    android_cfg: dict[str, Any] = {
+        "priority": "HIGH" if high_priority else "NORMAL",
+        "ttl": f"{effective_ttl}s",
+    }
+    if clean_collapse_key:
+        android_cfg["collapse_key"] = clean_collapse_key
     message: dict[str, Any] = {
         "token": clean_token,
-        "android": {
-            "priority": "HIGH" if high_priority else "NORMAL",
-            "ttl": f"{effective_ttl}s",
-        },
+        "android": android_cfg,
         "data": str_data,
     }
     if (platform or "android").strip().lower() in APPLE_PLATFORMS:
@@ -198,12 +205,15 @@ def build_fcm_v1_payload(
             aps["thread-id"] = alert_group
         if action_kind:
             aps["category"] = action_kind
+        apns_headers: dict[str, str] = {
+            "apns-push-type": "alert",
+            "apns-priority": "10" if is_urgent else "5",
+            "apns-expiration": str(now_sec + effective_ttl),
+        }
+        if clean_collapse_key:
+            apns_headers["apns-collapse-id"] = clean_collapse_key
         message["apns"] = {
-            "headers": {
-                "apns-push-type": "alert",
-                "apns-priority": "10" if is_urgent else "5",
-                "apns-expiration": str(now_sec + effective_ttl),
-            },
+            "headers": apns_headers,
             "payload": {"aps": aps},
         }
     return {"message": message}
@@ -348,6 +358,7 @@ class FcmHttpV1Client:
         locale: str = "vi",
         apns_title: str | None = None,
         apns_body: str | None = None,
+        collapse_key: str | None = None,
     ) -> FcmSendResult:
         """Send a Schema v2 FCM HTTP v1 message to Android or Apple registration token."""
         clean_token = (fcm_token or "").strip()
@@ -367,6 +378,7 @@ class FcmHttpV1Client:
             locale=locale,
             apns_title=apns_title,
             apns_body=apns_body,
+            collapse_key=collapse_key,
         )
         url = FCM_SEND_URL_TEMPLATE.format(project_id=config.project_id)
 

@@ -2904,13 +2904,18 @@ class HinaCompanionPushTests(unittest.TestCase):
         ):
             self.assertEqual(error_code_to_group(code), "maintenance")
 
-        # 4 -> 5 migration cases
+        # 4 -> 6 / 5 -> 6 migration cases
         migrated_on = UserPushPreferences.from_dict({"alert_groups": ["safety", "environment"]})
-        self.assertEqual(migrated_on.alert_groups, ["safety", "environment", "maintenance"])
+        self.assertEqual(migrated_on.alert_groups, ["safety", "environment", "maintenance", "assistant"])
         self.assertEqual(migrated_on.groups_version, PUSH_GROUPS_VERSION)
 
         migrated_off = UserPushPreferences.from_dict({"alert_groups": ["safety", "system"]})
-        self.assertEqual(migrated_off.alert_groups, ["safety", "system"])
+        self.assertEqual(migrated_off.alert_groups, ["safety", "system", "assistant"])
+
+        migrated_v2_without_maint = UserPushPreferences.from_dict(
+            {"alert_groups": ["safety", "environment"], "groups_version": 2}
+        )
+        self.assertEqual(migrated_v2_without_maint.alert_groups, ["safety", "environment", "assistant"])
 
         kept_disabled = UserPushPreferences.from_dict(
             {"alert_groups": ["safety", "environment"], "groups_version": PUSH_GROUPS_VERSION}
@@ -2924,7 +2929,7 @@ class HinaCompanionPushTests(unittest.TestCase):
                 "alert_groups": ["safety", "environment"],
             }
         )
-        self.assertEqual(dev_migrated.alert_groups, ["safety", "environment", "maintenance"])
+        self.assertEqual(dev_migrated.alert_groups, ["safety", "environment", "maintenance", "assistant"])
 
         async def _run() -> None:
             await self.store.async_load()
@@ -3089,6 +3094,220 @@ class HinaCompanionPushTests(unittest.TestCase):
             )
             self.assertTrue(res_dock["success"])
             self.assertEqual(res_dock["result"]["alert_group"], "maintenance")
+
+        asyncio.run(_run())
+
+    def test_assistant_weather_advisory_and_fcm_options(self) -> None:
+        """Verify 07:00 weather advisory classification, collapse_key/TTL/priority, mute & no-history rules."""
+        from custom_components.hina_companion.const import (
+            PUSH_ALERT_GROUPS,
+            PUSH_DEFAULT_GROUP_SCOPES,
+            PUSH_WEATHER_ADVISORY_COLLAPSE_KEY,
+            PUSH_WEATHER_ADVISORY_TTL_SECONDS,
+        )
+        from custom_components.hina_companion.push.alert_engine import (
+            _classify_daily_weather,
+            _normalize_temp_c,
+            _normalize_wind_kmh,
+        )
+        from custom_components.hina_companion.push.fcm_client import build_fcm_v1_payload
+        from custom_components.hina_companion.push.history_store import PushHistoryStoreManager
+        from custom_components.hina_companion.push.models import error_code_to_group
+
+        self.assertIn("assistant", PUSH_ALERT_GROUPS)
+        self.assertEqual(PUSH_DEFAULT_GROUP_SCOPES["assistant"], "all_users")
+        self.assertEqual(error_code_to_group("weather_advisory"), "assistant")
+
+        # Pure classification & unit normalization
+        self.assertAlmostEqual(_normalize_temp_c(95.0, "°F") or 0.0, 35.0, places=1)
+        self.assertAlmostEqual(_normalize_wind_kmh(15.0, "m/s") or 0.0, 54.0, places=1)
+
+        self.assertEqual(
+            _classify_daily_weather(
+                condition="lightning-rainy",
+                temp_max_c=31.0,
+                temp_min_c=24.0,
+                uv_max=4.0,
+                wind_kmh=55.0,
+                precip_mm=25.0,
+                precip_prob=90.0,
+            ),
+            ("storm", "55", "km/h"),
+        )
+        self.assertEqual(
+            _classify_daily_weather(
+                condition="pouring",
+                temp_max_c=28.0,
+                temp_min_c=23.0,
+                uv_max=2.0,
+                wind_kmh=18.0,
+                precip_mm=32.0,
+                precip_prob=85.0,
+            ),
+            ("heavy_rain", "32", "mm"),
+        )
+        self.assertEqual(
+            _classify_daily_weather(
+                condition="sunny",
+                temp_max_c=37.0,
+                temp_min_c=27.0,
+                uv_max=9.0,
+                wind_kmh=10.0,
+                precip_mm=0.0,
+                precip_prob=10.0,
+            ),
+            ("extreme_heat", "37", "°C"),
+        )
+        self.assertEqual(
+            _classify_daily_weather(
+                condition="sunny",
+                temp_max_c=29.0,
+                temp_min_c=21.0,
+                uv_max=8.0,
+                wind_kmh=10.0,
+                precip_mm=0.0,
+                precip_prob=5.0,
+            ),
+            ("high_uv", "8", "UV"),
+        )
+        self.assertEqual(
+            _classify_daily_weather(
+                condition="cloudy",
+                temp_max_c=20.0,
+                temp_min_c=12.0,
+                uv_max=3.0,
+                wind_kmh=12.0,
+                precip_mm=0.0,
+                precip_prob=15.0,
+            ),
+            ("cold", "12", "°C"),
+        )
+        self.assertEqual(
+            _classify_daily_weather(
+                condition="sunny",
+                temp_max_c=26.0,
+                temp_min_c=19.0,
+                uv_max=4.0,
+                wind_kmh=9.0,
+                precip_mm=0.0,
+                precip_prob=0.0,
+            ),
+            ("nice_sunny", "26", "°C"),
+        )
+        self.assertEqual(
+            _classify_daily_weather(
+                condition="partlycloudy",
+                temp_max_c=25.0,
+                temp_min_c=19.0,
+                uv_max=4.0,
+                wind_kmh=10.0,
+                precip_mm=0.0,
+                precip_prob=10.0,
+            ),
+            ("cloudy_mild", "25", "°C"),
+        )
+
+        # FCM v1 payload collapse_key + ttl_seconds + priority
+        fcm_payload = build_fcm_v1_payload(
+            fcm_token="tok_weather_1234",
+            data={"alert_group": "assistant", "error_code": "weather_advisory"},
+            high_priority=False,
+            ttl_seconds=PUSH_WEATHER_ADVISORY_TTL_SECONDS,
+            platform="ios",
+            locale="vi",
+            collapse_key=PUSH_WEATHER_ADVISORY_COLLAPSE_KEY,
+            now_seconds=1000,
+        )
+        self.assertEqual(fcm_payload["message"]["android"]["priority"], "NORMAL")
+        self.assertEqual(fcm_payload["message"]["android"]["ttl"], "3600s")
+        self.assertEqual(
+            fcm_payload["message"]["android"]["collapse_key"],
+            PUSH_WEATHER_ADVISORY_COLLAPSE_KEY,
+        )
+        self.assertEqual(
+            fcm_payload["message"]["apns"]["headers"]["apns-collapse-id"],
+            PUSH_WEATHER_ADVISORY_COLLAPSE_KEY,
+        )
+
+        async def _run() -> None:
+            history_store = PushHistoryStoreManager(self.hass)
+            await history_store.async_load()
+            engine = PushAlertEngine(self.hass, self.store, self.fcm, history_store=history_store)
+            engine.start()
+            self.assertEqual(len(self.hass._time_change_listeners), 1)
+            self.assertEqual(self.hass._time_change_listeners[0][0], {"hour": 7, "minute": 0, "second": 0})
+
+            cfg = FcmServiceAccountConfig.from_service_account_json(VALID_SA_JSON, now_ms=1000)
+            await self.store.async_set_config(cfg, verified_at=1000)
+            await self.store.async_register_device(
+                device_id="admin_weather",
+                device_name="Pixel 9",
+                app_version="2.42.0",
+                platform="android",
+                fcm_token="tok_admin_weather",
+                enabled=True,
+                cooldown_seconds=0,
+                all_rooms=True,
+            )
+            await self.store.async_register_device(
+                device_id="muted_weather",
+                device_name="Old Phone",
+                app_version="2.42.0",
+                platform="android",
+                fcm_token="tok_muted_weather",
+                enabled=True,
+                alert_groups=["safety", "security", "environment", "maintenance", "system"],
+                cooldown_seconds=0,
+                all_rooms=True,
+            )
+
+            # No weather entities yet -> False
+            self.assertFalse(await engine.async_evaluate_daily_weather_advisory())
+            self.assertEqual(len(self.fcm.sent_messages), 0)
+
+            self.hass.states.async_set(
+                "weather.forecast_home",
+                "sunny",
+                {"temperature": 27, "temperature_unit": "°C", "wind_speed": 10, "wind_speed_unit": "km/h"},
+            )
+            self.hass.services.responses[("weather", "get_forecasts")] = {
+                "weather.forecast_home": {
+                    "forecast": [
+                        {
+                            "condition": "pouring",
+                            "temperature": 28,
+                            "templow": 22,
+                            "precipitation": 28,
+                            "precipitation_probability": 90,
+                            "wind_speed": 22,
+                        }
+                    ]
+                }
+            }
+
+            self.assertTrue(await engine.async_evaluate_daily_weather_advisory())
+            # Once per day guard: second call on same date does not send
+            self.assertFalse(await engine.async_evaluate_daily_weather_advisory())
+
+            self.assertEqual(len(self.fcm.sent_messages), 1)
+            sent = self.fcm.sent_messages[0]
+            self.assertEqual(sent["token"], "tok_admin_weather")
+            self.assertEqual(sent["data"]["alert_group"], "assistant")
+            self.assertEqual(sent["data"]["error_code"], "weather_advisory")
+            self.assertEqual(sent["data"]["error_detail"], "heavy_rain")
+            self.assertEqual(sent["data"]["metric_value"], "28")
+            self.assertEqual(sent["data"]["metric_unit"], "mm")
+            self.assertTrue(sent["high_priority"])
+            self.assertEqual(sent["ttl_seconds"], 3600)
+            self.assertEqual(sent["collapse_key"], PUSH_WEATHER_ADVISORY_COLLAPSE_KEY)
+            self.assertEqual(history_store.list_items(), [])
+
+            # Test alert for weather_advisory must also NOT record history
+            res = await engine.async_send_test_alert("weather_advisory", device_id="admin_weather")
+            self.assertTrue(res["sent"])
+            self.assertEqual(res["alert_group"], "assistant")
+            self.assertEqual(history_store.list_items(), [])
+            engine.stop()
 
         asyncio.run(_run())
 

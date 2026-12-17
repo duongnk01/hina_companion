@@ -16,6 +16,7 @@ from ..const import (
     PUSH_DEFAULT_GROUP_SCOPES,
     PUSH_DEFAULT_OFFLINE_DELAY_MINUTES,
     PUSH_ERROR_CODE_TO_GROUP,
+    PUSH_GROUP_ASSISTANT,
     PUSH_GROUP_ENVIRONMENT,
     PUSH_GROUP_MAINTENANCE,
     PUSH_GROUP_SAFETY,
@@ -47,22 +48,32 @@ _GROUP_ALIASES: dict[str, str] = {
     "maintenance": PUSH_GROUP_MAINTENANCE,
     "maintain": PUSH_GROUP_MAINTENANCE,
     "system": PUSH_GROUP_SYSTEM,
+    "assistant": PUSH_GROUP_ASSISTANT,
 }
 
 
-def _migrate_maintenance_group(
+def _migrate_alert_groups(
     groups: list[str],
     stored_groups_version: int,
 ) -> tuple[list[str], bool]:
-    """Auto-enable `maintenance` once when upgrading from 4-group v1 if `environment` was on."""
+    """Auto-enable newly introduced groups when upgrading storage across PUSH_GROUPS_VERSION."""
+    if stored_groups_version >= PUSH_GROUPS_VERSION:
+        return groups, False
+    group_set = set(groups)
+    changed = False
     if (
-        stored_groups_version < PUSH_GROUPS_VERSION
-        and PUSH_GROUP_ENVIRONMENT in groups
-        and PUSH_GROUP_MAINTENANCE not in groups
+        stored_groups_version < 2
+        and PUSH_GROUP_ENVIRONMENT in group_set
+        and PUSH_GROUP_MAINTENANCE not in group_set
     ):
-        group_set = set(groups) | {PUSH_GROUP_MAINTENANCE}
-        return [g for g in PUSH_ALERT_GROUPS if g in group_set], True
-    return groups, False
+        group_set.add(PUSH_GROUP_MAINTENANCE)
+        changed = True
+    if stored_groups_version < 3 and PUSH_GROUP_ASSISTANT not in group_set:
+        group_set.add(PUSH_GROUP_ASSISTANT)
+        changed = True
+    if not changed:
+        return groups, False
+    return [g for g in PUSH_ALERT_GROUPS if g in group_set], True
 
 
 class PushValidationError(ValueError):
@@ -589,7 +600,7 @@ class UserPushPreferences:
             groups = normalize_alert_groups(data.get("alert_groups"))
             raw_ver = data.get("groups_version")
             stored_ver = int(raw_ver) if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 1
-            groups, _ = _migrate_maintenance_group(groups, stored_ver)
+            groups, _ = _migrate_alert_groups(groups, stored_ver)
         elif "alert_types" in data:
             groups = alert_groups_from_legacy_alert_types(data.get("alert_types"))
         else:
@@ -738,7 +749,7 @@ class RegisteredPushDevice:
             groups = normalize_alert_groups(data.get("alert_groups"))
             raw_ver = data.get("groups_version")
             stored_ver = int(raw_ver) if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 1
-            groups, _ = _migrate_maintenance_group(groups, stored_ver)
+            groups, _ = _migrate_alert_groups(groups, stored_ver)
         elif "alert_types" in data:
             groups = alert_groups_from_legacy_alert_types(data.get("alert_types"))
         else:

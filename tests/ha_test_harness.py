@@ -298,6 +298,16 @@ def _install_homeassistant_stubs() -> None:
                 attributes=dict(attributes or {}),
             )
 
+        def async_all(self, domain_filter: str | list[str] | None = None) -> list[_StateObjStub]:
+            if domain_filter is None:
+                return list(self._states.values())
+            domains = {domain_filter} if isinstance(domain_filter, str) else set(domain_filter)
+            return [
+                state
+                for eid, state in self._states.items()
+                if eid.split(".", 1)[0] in domains
+            ]
+
         def set(
             self,
             entity_id: str,
@@ -350,6 +360,7 @@ def _install_homeassistant_stubs() -> None:
         def __init__(self) -> None:
             self.calls: list[tuple[str, str, dict[str, Any]]] = []
             self.registered: dict[tuple[str, str], Any] = {}
+            self.responses: dict[tuple[str, str], Any] = {}
 
         def async_register(
             self,
@@ -369,8 +380,17 @@ def _install_homeassistant_stubs() -> None:
             service: str,
             service_data: dict[str, Any] | None = None,
             blocking: bool = False,
-        ) -> None:
-            self.calls.append((domain, service, dict(service_data or {})))
+            target: dict[str, Any] | None = None,
+            return_response: bool = False,
+        ) -> Any:
+            data = dict(service_data or {})
+            self.calls.append((domain, service, data))
+            if return_response:
+                responder = self.responses.get((domain, service))
+                if callable(responder):
+                    return responder(data)
+                return responder
+            return None
 
     class _ConfigEntriesStub:
         def __init__(self, hass: HomeAssistant) -> None:
@@ -463,6 +483,7 @@ def _install_homeassistant_stubs() -> None:
             self._device_registry: Any = None
             self._entity_registry: Any = None
             self._scheduled_timers: list[tuple[Any, Any]] = []
+            self._time_change_listeners: list[tuple[dict[str, Any], Any]] = []
 
         async def async_add_executor_job(self, target: Any, *args: Any) -> Any:
             return target(*args)
@@ -917,6 +938,35 @@ def _install_homeassistant_stubs() -> None:
 
     ev_mod.async_call_later = async_call_later
 
+    def async_track_time_change(
+        hass: HomeAssistant,
+        action: Any,
+        hour: Any = None,
+        minute: Any = None,
+        second: Any = None,
+    ):
+        item = ({"hour": hour, "minute": minute, "second": second}, action)
+        hass._time_change_listeners.append(item)
+
+        def _cancel() -> None:
+            if item in hass._time_change_listeners:
+                hass._time_change_listeners.remove(item)
+
+        return _cancel
+
+    ev_mod.async_track_time_change = async_track_time_change
+
+    # homeassistant.util.dt
+    util_mod = types.ModuleType("homeassistant.util")
+    dt_mod = types.ModuleType("homeassistant.util.dt")
+
+    def _dt_now() -> Any:
+        from datetime import datetime
+        return datetime.now().astimezone()
+
+    dt_mod.now = _dt_now
+    util_mod.dt = dt_mod
+
     # homeassistant.helpers.dispatcher
     disp_mod = types.ModuleType("homeassistant.helpers.dispatcher")
 
@@ -1188,6 +1238,8 @@ def _install_homeassistant_stubs() -> None:
     helpers_mod.entity_registry = er_mod
     helpers_mod.event = ev_mod
 
+    ha_mod.util = util_mod
+
     sys.modules["homeassistant"] = ha_mod
     sys.modules["homeassistant.core"] = core_mod
     sys.modules["homeassistant.const"] = const_mod
@@ -1202,6 +1254,8 @@ def _install_homeassistant_stubs() -> None:
     sys.modules["homeassistant.helpers.dispatcher"] = disp_mod
     sys.modules["homeassistant.helpers.entity_platform"] = ep_mod
     sys.modules["homeassistant.helpers.restore_state"] = rs_mod
+    sys.modules["homeassistant.util"] = util_mod
+    sys.modules["homeassistant.util.dt"] = dt_mod
     sys.modules["homeassistant.components"] = components_mod
     sys.modules["homeassistant.components.websocket_api"] = ws_mod
     sys.modules["homeassistant.components.http"] = http_mod

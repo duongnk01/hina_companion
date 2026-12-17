@@ -307,8 +307,9 @@ class TestHinaCompanionAdmin(unittest.IsolatedAsyncioTestCase):
             "environment": "environment",
             "maintenance": "maintenance",
             "system": "system",
+            "assistant": "assistant",
         }
-        self.assertEqual(len(PUSH_VALID_ERROR_CODES), 34)
+        self.assertEqual(len(PUSH_VALID_ERROR_CODES), 35)
 
         for idx, error_code in enumerate(PUSH_VALID_ERROR_CODES):
             before_count = len(sent_calls)
