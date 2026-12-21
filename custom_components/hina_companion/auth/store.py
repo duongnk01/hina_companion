@@ -27,10 +27,12 @@ from .models import (
     FamilyPermissions,
     FamilySessionRecord,
     normalize_and_validate_username,
+    validate_kiosk_pin,
     validate_password,
 )
 
 PBKDF2_ITERATIONS = 200_000
+_UNSET: Any = object()
 
 
 class AccountNotFoundError(LookupError):
@@ -39,6 +41,10 @@ class AccountNotFoundError(LookupError):
 
 class DuplicateUsernameError(ValueError):
     """Raised when creating an account with an existing username."""
+
+
+class DuplicateKioskPinError(ValueError):
+    """Raised when a Kiosk PIN collides with another account or the Admin Kiosk PIN."""
 
 
 class InvalidCredentialsError(PermissionError):
@@ -112,6 +118,35 @@ def verify_password(password: str, stored_hash: str) -> bool:
 def hash_token(raw_token: str) -> str:
     """Return SHA-256 hex digest of a raw bearer/session/OTP token."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _check_pin_conflicts_sync(pin: str, candidate_hashes: list[str]) -> bool:
+    """Constant-count check whether pin matches any stored PBKDF2 hash."""
+    matched = False
+    for stored_hash in candidate_hashes:
+        if stored_hash and verify_password(pin, stored_hash):
+            matched = True
+    return matched
+
+
+def _match_pin_account_sync(
+    pin: str, entries: list[tuple[str, str]]
+) -> str | None:
+    """Constant-count scan returning the matching account_id without early exit."""
+    matched_account_id: str | None = None
+    for account_id, stored_hash in entries:
+        if stored_hash and verify_password(pin, stored_hash):
+            if matched_account_id is None:
+                matched_account_id = account_id
+    return matched_account_id
+
+
+async def _run_in_executor(hass: HomeAssistant, fn: Any, *args: Any) -> Any:
+    """Run CPU-heavy PBKDF2 work off the HA event loop when executor is available."""
+    exec_job = getattr(hass, "async_add_executor_job", None)
+    if callable(exec_job):
+        return await exec_job(fn, *args)
+    return fn(*args)
 
 
 class FamilyAuthStoreManager:
@@ -309,6 +344,115 @@ class FamilyAuthStoreManager:
         async with self._lock:
             return [acc.to_public_dict() for acc in self._accounts.values()]
 
+    async def async_get_all_kiosk_pin_hashes(self) -> list[str]:
+        """Return all non-empty Kiosk PIN hashes across Family accounts."""
+        await self._ensure_loaded()
+        async with self._lock:
+            return [
+                acc.kiosk_pin_hash
+                for acc in self._accounts.values()
+                if acc.kiosk_pin_hash
+            ]
+
+    async def async_check_kiosk_pin_unique(
+        self,
+        pin: str,
+        *,
+        exclude_account_id: str | None = None,
+        extra_hashes: list[str] | None = None,
+    ) -> None:
+        """Ensure a 6-digit Kiosk PIN does not match any other account or extra hash."""
+        await self._ensure_loaded()
+        valid_pin = validate_kiosk_pin(pin)
+        async with self._lock:
+            candidate_hashes = [
+                acc.kiosk_pin_hash
+                for acc_id, acc in self._accounts.items()
+                if acc_id != exclude_account_id and acc.kiosk_pin_hash
+            ]
+        if extra_hashes:
+            candidate_hashes.extend(h for h in extra_hashes if h)
+        if not candidate_hashes:
+            return
+        conflict = await _run_in_executor(
+            self._hass, _check_pin_conflicts_sync, valid_pin, candidate_hashes
+        )
+        if conflict:
+            raise DuplicateKioskPinError(
+                "This Kiosk PIN is already assigned to another account or the Admin PIN."
+            )
+
+    async def async_match_kiosk_pin(self, pin: str) -> FamilyAccount | None:
+        """Find the FamilyAccount matching a 6-digit Kiosk PIN via constant-count scan."""
+        await self._ensure_loaded()
+        valid_pin = validate_kiosk_pin(pin)
+        async with self._lock:
+            entries = [
+                (acc.account_id, acc.kiosk_pin_hash)
+                for acc in self._accounts.values()
+                if acc.kiosk_pin_hash
+            ]
+        if not entries:
+            return None
+        matched_id = await _run_in_executor(
+            self._hass, _match_pin_account_sync, valid_pin, entries
+        )
+        if matched_id is None:
+            return None
+        async with self._lock:
+            return self._accounts.get(matched_id)
+
+    async def async_create_session_for_account(
+        self,
+        account_id: str,
+        *,
+        device_name: str = "Sora Kiosk",
+        app_version: str = "",
+        ha_refresh_token_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Issue a new family_token session for an already-authenticated account."""
+        await self._ensure_loaded()
+        now_ms = int(time.time() * 1000)
+        async with self._lock:
+            matched = self._accounts.get(account_id)
+            if matched is None:
+                raise AccountNotFoundError(f"Account '{account_id}' not found.")
+            if not matched.enabled:
+                raise AccountDisabledError("This Family account has been disabled.")
+
+            raw_token = f"fam_{secrets.token_urlsafe(32)}"
+            session_id = f"sess_{secrets.token_hex(8)}"
+            session = FamilySessionRecord(
+                session_id=session_id,
+                token_hash=hash_token(raw_token),
+                account_id=matched.account_id,
+                device_name=str(device_name or "Sora Kiosk").strip() or "Sora Kiosk",
+                app_version=str(app_version or "").strip(),
+                ha_refresh_token_id=ha_refresh_token_id,
+                created_at=now_ms,
+                last_seen_at=now_ms,
+            )
+            self._sessions[session_id] = session
+            await self._async_save_locked()
+            res_payload = {
+                "family_token": raw_token,
+                "sora_token": raw_token,
+                "session_id": session_id,
+                "account": matched.to_public_dict(),
+            }
+
+        self._fire_auth_event(
+            "session_created",
+            matched.account_id,
+            session_id=session_id,
+            extra={
+                "device_name": session.device_name,
+                "used_otp": False,
+                "kiosk_pin": True,
+            },
+        )
+        return res_payload
+
     async def async_create_account(
         self,
         username: str,
@@ -316,6 +460,8 @@ class FamilyAuthStoreManager:
         password: str,
         enabled: bool = True,
         permissions: dict[str, Any] | FamilyPermissions | None = None,
+        kiosk_pin: str | None = None,
+        extra_pin_hashes: list[str] | None = None,
     ) -> dict[str, Any]:
         """Create a new Family account."""
         await self._ensure_loaded()
@@ -326,6 +472,13 @@ class FamilyAuthStoreManager:
             if isinstance(permissions, FamilyPermissions)
             else FamilyPermissions.from_dict(permissions)
         )
+        pin_hash: str | None = None
+        if kiosk_pin is not None and str(kiosk_pin).strip() != "":
+            valid_pin = validate_kiosk_pin(str(kiosk_pin))
+            await self.async_check_kiosk_pin_unique(
+                valid_pin, extra_hashes=extra_pin_hashes
+            )
+            pin_hash = await _run_in_executor(self._hass, hash_password, valid_pin)
         now_ms = int(time.time() * 1000)
 
         async with self._lock:
@@ -340,7 +493,8 @@ class FamilyAuthStoreManager:
                 account_id=account_id,
                 username=norm_username,
                 display_name=str(display_name or norm_username).strip() or norm_username,
-                password_hash=hash_password(valid_password),
+                password_hash=await _run_in_executor(self._hass, hash_password, valid_password),
+                kiosk_pin_hash=pin_hash,
                 enabled=bool(enabled),
                 permissions=perms,
                 created_at=now_ms,
@@ -356,9 +510,23 @@ class FamilyAuthStoreManager:
         display_name: str | None = None,
         enabled: bool | None = None,
         permissions: dict[str, Any] | FamilyPermissions | None = None,
+        kiosk_pin: Any = _UNSET,
+        extra_pin_hashes: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Update display_name, enabled flag, or permissions for an account."""
+        """Update display_name, enabled flag, permissions, or kiosk_pin for an account."""
         await self._ensure_loaded()
+        new_pin_hash: Any = _UNSET
+        if kiosk_pin is not _UNSET:
+            if kiosk_pin is None or str(kiosk_pin).strip() == "":
+                new_pin_hash = None
+            else:
+                valid_pin = validate_kiosk_pin(str(kiosk_pin))
+                await self.async_check_kiosk_pin_unique(
+                    valid_pin,
+                    exclude_account_id=account_id,
+                    extra_hashes=extra_pin_hashes,
+                )
+                new_pin_hash = await _run_in_executor(self._hass, hash_password, valid_pin)
         now_ms = int(time.time() * 1000)
 
         async with self._lock:
@@ -377,6 +545,9 @@ class FamilyAuthStoreManager:
 
             if enabled is not None:
                 account.enabled = bool(enabled)
+
+            if new_pin_hash is not _UNSET:
+                account.kiosk_pin_hash = new_pin_hash
 
             if permissions is not None:
                 new_perms = (

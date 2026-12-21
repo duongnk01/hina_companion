@@ -13,8 +13,10 @@ from ..const import DOMAIN, UNASSIGNED_AREA_ID
 from .models import AuthValidationError
 from .scope_analyzer import ScopeAnalyzer
 from .store import (
+    _UNSET,
     AccountDisabledError,
     AccountNotFoundError,
+    DuplicateKioskPinError,
     DuplicateUsernameError,
     FamilyAuthStoreManager,
     InvalidCredentialsError,
@@ -189,6 +191,14 @@ async def ws_auth_accounts_list(
     connection.send_result(msg["id"], {"accounts": accounts, "areas": areas})
 
 
+def _get_kiosk_admin_pin_hashes(hass: HomeAssistant) -> list[str]:
+    """Return the Kiosk3D Admin PIN hash if configured, for cross-uniqueness checks."""
+    domain_data = hass.data.get(DOMAIN)
+    kiosk_mgr = domain_data.get("kiosk3d_manager") if isinstance(domain_data, dict) else None
+    admin_hash = getattr(kiosk_mgr, "admin_pin_hash", None) if kiosk_mgr is not None else None
+    return [admin_hash] if admin_hash else []
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_TYPE_ACCOUNTS_CREATE,
@@ -197,6 +207,7 @@ async def ws_auth_accounts_list(
         vol.Required("password"): str,
         vol.Optional("enabled", default=True): bool,
         vol.Optional("permissions", default={}): dict,
+        vol.Optional("kiosk_pin"): vol.Any(None, str),
     }
 )
 @_require_admin
@@ -217,9 +228,14 @@ async def ws_auth_accounts_create(
             password=msg["password"],
             enabled=msg.get("enabled", True),
             permissions=msg.get("permissions"),
+            kiosk_pin=msg.get("kiosk_pin"),
+            extra_pin_hashes=_get_kiosk_admin_pin_hashes(hass),
         )
     except DuplicateUsernameError as err:
         connection.send_error(msg["id"], "duplicate_username", str(err))
+        return
+    except DuplicateKioskPinError as err:
+        connection.send_error(msg["id"], "duplicate_kiosk_pin", str(err))
         return
     except AuthValidationError as err:
         connection.send_error(msg["id"], "validation_error", str(err))
@@ -234,6 +250,7 @@ async def ws_auth_accounts_create(
         vol.Optional("display_name"): str,
         vol.Optional("enabled"): bool,
         vol.Optional("permissions"): dict,
+        vol.Optional("kiosk_pin"): vol.Any(None, str),
     }
 )
 @_require_admin
@@ -247,15 +264,21 @@ async def ws_auth_accounts_update(
     if manager is None:
         connection.send_error(msg["id"], "not_ready", "Auth manager is not initialized.")
         return
+    kiosk_pin_arg = msg["kiosk_pin"] if "kiosk_pin" in msg else _UNSET
     try:
         account = await manager.async_update_account(
             account_id=msg["account_id"],
             display_name=msg.get("display_name"),
             enabled=msg.get("enabled"),
             permissions=msg.get("permissions"),
+            kiosk_pin=kiosk_pin_arg,
+            extra_pin_hashes=_get_kiosk_admin_pin_hashes(hass),
         )
     except AccountNotFoundError as err:
         connection.send_error(msg["id"], "not_found", str(err))
+        return
+    except DuplicateKioskPinError as err:
+        connection.send_error(msg["id"], "duplicate_kiosk_pin", str(err))
         return
     except AuthValidationError as err:
         connection.send_error(msg["id"], "validation_error", str(err))

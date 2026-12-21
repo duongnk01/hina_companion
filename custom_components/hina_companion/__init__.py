@@ -17,6 +17,7 @@ from .ir_db import (
     async_register_ir_db_commands,
     async_register_ir_db_http_views,
 )
+from .kiosk3d import KIOSK3D_WS_COMMANDS, async_setup_kiosk3d, async_unload_kiosk3d
 from .mobile_tracker import (
     MOBILE_TRACKER_WS_COMMANDS,
     MobileTrackerStoreManager,
@@ -39,6 +40,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await async_register_ir_db_http_views(hass)
     await async_setup_remotes(hass, entry, forward_platforms=False)
     await async_setup_auth(hass, entry)
+    await async_setup_kiosk3d(hass, entry)
     await async_setup_push(hass, entry)
     await async_setup_mobile_tracker(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -54,6 +56,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await async_unregister_companion_panel(hass)
         await async_unload_mobile_tracker(hass)
         await async_unload_push(hass)
+        await async_unload_kiosk3d(hass)
         await async_unload_auth(hass)
         hass.data.pop(DOMAIN, None)
 
@@ -65,6 +68,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 *IR_DB_WS_COMMANDS,
                 *REMOTES_WS_COMMANDS,
                 *AUTH_WS_COMMANDS,
+                *KIOSK3D_WS_COMMANDS,
                 *PUSH_WS_COMMANDS,
                 *MOBILE_TRACKER_WS_COMMANDS,
             ):

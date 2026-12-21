@@ -134,8 +134,8 @@ Constants: `AUTH_OTP_TTL_SECONDS = 120`, `AUTH_OTP_MAX_ATTEMPTS = 5`, `AUTH_OTP_
 | `{domain}/auth/otp/list` | Admin | — | `{otps: list[...]}` |
 | `{domain}/auth/otp/revoke` | Admin | `otp_id` | `{revoked: bool}` |
 | `{domain}/auth/accounts/list` | Admin | — | `{accounts: list[...]}` (normalized account summaries without password hashes) |
-| `{domain}/auth/accounts/create` | Admin | `username`, `password`, `display_name`, `role?`, `allowed_area_ids?`, `all_rooms?`, `permissions?`, `disabled?` | `{account: {...}}` |
-| `{domain}/auth/accounts/update` | Admin | `account_id`, `display_name?`, `role?`, `allowed_area_ids?`, `all_rooms?`, `permissions?`, `disabled?` | `{account: {...}}` |
+| `{domain}/auth/accounts/create` | Admin | `username`, `password`, `display_name`, `role?`, `allowed_area_ids?`, `all_rooms?`, `permissions?`, `disabled?`, `kiosk_pin?` (unique 6 digits) | `{account: {...}}` (`has_kiosk_pin`, never exposes hash) |
+| `{domain}/auth/accounts/update` | Admin | `account_id`, `display_name?`, `role?`, `allowed_area_ids?`, `all_rooms?`, `permissions?`, `disabled?`, `kiosk_pin?` (`""`/`null` clears) | `{account: {...}}` |
 | `{domain}/auth/accounts/reset_password` | Admin | `account_id`, `new_password` | `{updated: bool}` |
 | `{domain}/auth/accounts/delete` | Admin | `account_id` | `{deleted: bool}` (revokes sessions + deletes `family:<id>` & `sora:<id>` Cloud Sync & Push prefs) |
 | `{domain}/auth/sessions/list` | Admin | `account_id?` | `{sessions: list[...]}` |
@@ -172,6 +172,17 @@ Constants: `DEVICE_ID_PATTERN = ^[a-zA-Z0-9_.:-]{4,128}$`, `PUSH_ALLOWED_COOLDOW
 | `{domain}/push/admin/policy_get` | Admin | — | `{alert_scopes: dict[error_code, scope], mandatory_groups}` |
 | `{domain}/push/admin/policy_set` | Admin | `alert_scopes?: dict[error_code, "all_users"\|"room_scoped"]` | Updated policy dict |
 
+### 4.7 Kiosk 3D (`5` Commands)
+Defaults: `standby_mode = "view_only_house"`, `idle_timeout_seconds = 90` (`15..3600`), `default_plan_id = "main"`, PIN rate limit: `5` failures per `300s` → `60s` lockout (escalating to `300s`).
+
+| Command `{domain}/...` | Access | Request Fields | Key Response Fields |
+| --- | --- | --- | --- |
+| `{domain}/kiosk3d/config_get` | HA User | — | `standby_mode`, `standby_area_ids`, `default_plan_id`, `idle_timeout_seconds`, `has_admin_pin`, `neonplan3d_available` |
+| `{domain}/kiosk3d/config_set` | Admin | `standby_mode?`, `standby_area_ids?`, `default_plan_id?`, `idle_timeout_seconds?`, `admin_pin?` (unique 6 digits, `""`/`null` clears) | Updated public config dict |
+| `{domain}/kiosk3d/pin_login` | HA User | `pin` (6 digits), `device_name?`, `app_version?`, `device_id?` | `{mode: "family"\|"admin", verified, family_token?, sora_token?, session_id?, account?, scope_metadata?}` (`rate_limited` / `invalid_pin` / `account_disabled`) |
+| `{domain}/kiosk3d/building` | Dual (HA or Family) | `plan_id?`, `family_token?`, `sora_token?`, `mode?` (`standby`\|`family`\|`admin`), `admin_pin?` | `{plan_id, revision, has_access, all_rooms, view_only, allowed_room_ids, allowed_entity_ids, building}` (server-sanitized) |
+| `{domain}/kiosk3d/call_service` | Dual (HA or Family) | `domain`, `service`, `service_data?`, `family_token?`, `sora_token?`, `mode?` | `{ok: true}` (enforces safe domain allowlist + area scope) |
+
 ---
 
 ## 5. HTTP Endpoints (`3` Views)
@@ -193,6 +204,7 @@ Constants: `DEVICE_ID_PATTERN = ^[a-zA-Z0-9_.:-]{4,128}$`, `PUSH_ALLOWED_COOLDOW
 - `{domain}_thresholds_updated`: Emitted when shared alert thresholds are updated.
 - `{domain}_user_push_prefs_updated`: Emitted when per-user push preferences change.
 - `{domain}_notification_history_updated`: Emitted when notification history items are appended, marked read, or deleted.
+- `{domain}_kiosk3d_updated`: Emitted when Kiosk 3D config changes (`action: "config_updated"`) or when `neonplan3d` saves a building (`action: "building_updated"`, `plan_id`, `revision`).
 
 ### Service: `{domain}.send_push`
 Schema (`SEND_PUSH_SCHEMA` in [`push/service.py`](custom_components/hina_companion/push/service.py)):

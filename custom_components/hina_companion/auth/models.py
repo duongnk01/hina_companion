@@ -8,6 +8,7 @@ from typing import Any
 
 USERNAME_PATTERN = re.compile(r"^[a-z0-9_.-]{3,32}$")
 ACCOUNT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+KIOSK_PIN_PATTERN = re.compile(r"^\d{6}$")
 MIN_PASSWORD_LENGTH = 4
 
 
@@ -41,6 +42,16 @@ def validate_account_id(account_id: str) -> str:
     if not isinstance(account_id, str) or not ACCOUNT_ID_PATTERN.fullmatch(account_id):
         raise AuthValidationError("Invalid account_id format.")
     return account_id
+
+
+def validate_kiosk_pin(pin: str) -> str:
+    """Validate that a Kiosk PIN is exactly 6 ASCII digits."""
+    if not isinstance(pin, str):
+        raise AuthValidationError("Kiosk PIN must be exactly 6 digits.")
+    normalized = pin.strip()
+    if not KIOSK_PIN_PATTERN.fullmatch(normalized):
+        raise AuthValidationError("Kiosk PIN must be exactly 6 digits.")
+    return normalized
 
 
 @dataclass(slots=True)
@@ -89,6 +100,7 @@ class FamilyAccount:
     permissions: FamilyPermissions
     created_at: int
     updated_at: int
+    kiosk_pin_hash: str | None = None
 
     def to_storage_dict(self) -> dict[str, Any]:
         return {
@@ -96,6 +108,7 @@ class FamilyAccount:
             "username": self.username,
             "display_name": self.display_name,
             "password_hash": self.password_hash,
+            "kiosk_pin_hash": self.kiosk_pin_hash,
             "enabled": bool(self.enabled),
             "permissions": self.permissions.to_dict(),
             "created_at": self.created_at,
@@ -108,6 +121,7 @@ class FamilyAccount:
             "username": self.username,
             "display_name": self.display_name,
             "enabled": bool(self.enabled),
+            "has_kiosk_pin": bool(self.kiosk_pin_hash),
             "permissions": self.permissions.to_dict(),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -124,6 +138,7 @@ class FamilyAccount:
             permissions=FamilyPermissions.from_dict(data.get("permissions")),
             created_at=int(data.get("created_at", 0)),
             updated_at=int(data.get("updated_at", 0)),
+            kiosk_pin_hash=data.get("kiosk_pin_hash") or None,
         )
 
 

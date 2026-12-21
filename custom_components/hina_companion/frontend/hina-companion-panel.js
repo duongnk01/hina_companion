@@ -43,6 +43,7 @@ class HinaCompanionPanel extends HTMLElement {
     this._latestOtp = null;
     this._editing = null;
     this._resetTarget = null;
+    this._kioskConfig = null;
 
     // Cloud Sync & Hina Companion state
     this._info = null;
@@ -140,7 +141,7 @@ class HinaCompanionPanel extends HTMLElement {
     this._render();
 
     try {
-      const [accRes, sessRes, otpRes, cloudProfilesRes, homeConfigRes, infoRes, remotesRes, irDbRes, pushCfgRes, pushDevsRes, pushPolicyRes] =
+      const [accRes, sessRes, otpRes, cloudProfilesRes, homeConfigRes, infoRes, remotesRes, irDbRes, pushCfgRes, pushDevsRes, pushPolicyRes, kioskCfgRes] =
         await Promise.all([
           this._callWs({ type: this._wsType("auth/accounts/list") }),
           this._callWs({ type: this._wsType("auth/sessions/list") }),
@@ -153,6 +154,7 @@ class HinaCompanionPanel extends HTMLElement {
           this._callWs({ type: this._wsType("push/admin/config_get") }).catch(() => null),
           this._callWs({ type: this._wsType("push/admin/devices_list") }).catch(() => null),
           this._callWs({ type: this._wsType("push/admin/policy_get") }).catch(() => null),
+          this._callWs({ type: this._wsType("kiosk3d/config_get") }).catch(() => null),
         ]);
 
       this._accounts = (accRes && accRes.accounts) || [];
@@ -180,6 +182,7 @@ class HinaCompanionPanel extends HTMLElement {
         home_mandatory_muted_until: {},
         offline_delay_minutes: 15,
       };
+      this._kioskConfig = kioskCfgRes || null;
     } catch (err) {
       this._error = (err && err.message) || `Không thể tải dữ liệu ${this._brandTitle}.`;
     } finally {
@@ -248,32 +251,77 @@ class HinaCompanionPanel extends HTMLElement {
     };
 
     try {
+      const kioskPinInput = root.getElementById("acc-kiosk-pin");
+      const clearKioskPin = root.getElementById("acc-clear-kiosk-pin")?.checked || false;
+      const kioskPinVal = kioskPinInput ? kioskPinInput.value.trim() : "";
       if (this._editing && this._editing.account_id) {
-        await this._callWs({
+        const payload = {
           type: this._wsType("auth/accounts/update"),
           account_id: this._editing.account_id,
           display_name: displayName,
           enabled,
           permissions,
-        });
+        };
+        if (clearKioskPin) {
+          payload.kiosk_pin = "";
+        } else if (kioskPinVal) {
+          payload.kiosk_pin = kioskPinVal;
+        }
+        await this._callWs(payload);
         this._status = `Đã cập nhật tài khoản ${this._editing.username}.`;
       } else {
         const username = root.getElementById("acc-username").value.trim();
         const password = root.getElementById("acc-password").value;
-        await this._callWs({
+        const payload = {
           type: this._wsType("auth/accounts/create"),
           username,
           display_name: displayName || username,
           password,
           enabled,
           permissions,
-        });
+        };
+        if (kioskPinVal) {
+          payload.kiosk_pin = kioskPinVal;
+        }
+        await this._callWs(payload);
         this._status = `Đã tạo tài khoản ${username}.`;
       }
       this._editing = null;
       await this._refreshAll();
     } catch (err) {
       this._error = (err && err.message) || "Lưu tài khoản thất bại.";
+      this._render();
+    }
+  }
+
+  async _saveKioskConfig(e) {
+    e.preventDefault();
+    this._error = "";
+    const root = this.shadowRoot;
+    const standbyMode = root.getElementById("kiosk-standby-mode")?.value || "view_only_house";
+    const idleTimeout = Number(root.getElementById("kiosk-idle-timeout")?.value || 90);
+    const defaultPlan = root.getElementById("kiosk-default-plan")?.value.trim() || "main";
+    const adminPin = root.getElementById("kiosk-admin-pin")?.value.trim() || "";
+    const clearAdminPin = root.getElementById("kiosk-clear-admin-pin")?.checked || false;
+    const standbyAreas = Array.from(root.querySelectorAll(".kiosk-area-check:checked")).map((el) => el.value);
+    const payload = {
+      type: this._wsType("kiosk3d/config_set"),
+      standby_mode: standbyMode,
+      standby_area_ids: standbyAreas,
+      default_plan_id: defaultPlan,
+      idle_timeout_seconds: idleTimeout,
+    };
+    if (clearAdminPin) {
+      payload.admin_pin = "";
+    } else if (adminPin) {
+      payload.admin_pin = adminPin;
+    }
+    try {
+      await this._callWs(payload);
+      this._status = "Đã lưu cấu hình 3D Kiosk.";
+      await this._refreshAll();
+    } catch (err) {
+      this._error = (err && err.message) || "Lưu cấu hình 3D Kiosk thất bại.";
       this._render();
     }
   }
@@ -605,6 +653,7 @@ class HinaCompanionPanel extends HTMLElement {
                 ${a.permissions.modify_devices ? `<span class="badge badge-info">Sửa thiết bị</span>` : ""}
                 ${a.permissions.manage_devices ? `<span class="badge badge-info">Thêm/Xóa thiết bị</span>` : ""}
                 ${a.permissions.modify_automations ? `<span class="badge badge-info">Sửa Automation</span>` : ""}
+                ${a.has_kiosk_pin ? `<span class="badge badge-ok">Kiosk PIN: Đã đặt</span>` : `<span class="badge badge-muted">Kiosk PIN: Chưa đặt</span>`}
               </div>
             </div>
             <div class="actions-cell">
@@ -643,6 +692,11 @@ class HinaCompanionPanel extends HTMLElement {
                 ? `<div><label class="muted">Mật khẩu ban đầu</label><input class="input full" type="password" id="acc-password" required minlength="4" /></div>`
                 : ""
             }
+            <div>
+              <label class="muted">Kiosk PIN (6 số, duy nhất)${ed.has_kiosk_pin ? " — Đã đặt" : ""}</label>
+              <input class="input full" type="password" inputmode="numeric" pattern="\\d{6}" maxlength="6" id="acc-kiosk-pin" placeholder="${ed.has_kiosk_pin ? "Để trống để giữ nguyên" : "vd: 123456"}" />
+              ${ed.has_kiosk_pin ? `<label class="chk" style="margin-top:4px;"><input type="checkbox" id="acc-clear-kiosk-pin" /> Gỡ Kiosk PIN hiện tại</label>` : ""}
+            </div>
           </div>
           <label class="chk" style="margin:10px 0;"><input type="checkbox" id="acc-enabled" ${
             ed.enabled ? "checked" : ""
@@ -743,6 +797,70 @@ class HinaCompanionPanel extends HTMLElement {
                 .join("")
         }
       </div>
+
+      ${this._renderKioskConfigCard()}
+    `;
+  }
+
+  _renderKioskConfigCard() {
+    const kc = this._kioskConfig || {
+      standby_mode: "view_only_house",
+      standby_area_ids: [],
+      default_plan_id: "main",
+      idle_timeout_seconds: 90,
+      has_admin_pin: false,
+      neonplan3d_available: false,
+    };
+    const isStandbyRooms = kc.standby_mode === "standby_rooms";
+    return `
+      <form class="card" id="form-kiosk-config">
+        <div class="toolbar" style="justify-content:space-between;">
+          <h3 style="margin:0;">Cấu hình 3D Kiosk (Tablet)</h3>
+          <span class="badge ${kc.neonplan3d_available ? "badge-ok" : "badge-muted"}">
+            ${kc.neonplan3d_available ? "NeonPlan 3D: Đã kết nối" : "NeonPlan 3D: Chưa cài"}
+          </span>
+        </div>
+        <div class="grid" style="margin-top:10px;">
+          <div>
+            <label class="muted">Chế độ chờ (Standby)</label>
+            <select class="input full" id="kiosk-standby-mode">
+              <option value="view_only_house" ${kc.standby_mode === "view_only_house" ? "selected" : ""}>Toàn nhà chỉ xem (mặc định)</option>
+              <option value="standby_rooms" ${kc.standby_mode === "standby_rooms" ? "selected" : ""}>Chỉ hiển thị phòng chung</option>
+              <option value="locked" ${kc.standby_mode === "locked" ? "selected" : ""}>Khóa màn hình (yêu cầu PIN)</option>
+            </select>
+          </div>
+          <div>
+            <label class="muted">Tự khóa về Standby (giây)</label>
+            <input class="input full" type="number" min="15" max="3600" id="kiosk-idle-timeout" value="${escapeHtml(kc.idle_timeout_seconds ?? 90)}" />
+          </div>
+          <div>
+            <label class="muted">Mã bản đồ (plan_id)</label>
+            <input class="input full" type="text" id="kiosk-default-plan" value="${escapeHtml(kc.default_plan_id || "main")}" placeholder="main" />
+          </div>
+          <div>
+            <label class="muted">Admin Kiosk PIN (6 số)${kc.has_admin_pin ? " — Đã đặt" : ""}</label>
+            <input class="input full" type="password" inputmode="numeric" pattern="\\d{6}" maxlength="6" id="kiosk-admin-pin" placeholder="${kc.has_admin_pin ? "Để trống để giữ nguyên" : "vd: 999999"}" />
+            ${kc.has_admin_pin ? `<label class="chk" style="margin-top:4px;"><input type="checkbox" id="kiosk-clear-admin-pin" /> Gỡ Admin PIN</label>` : ""}
+          </div>
+        </div>
+        <div id="kiosk-standby-areas" style="margin-top:10px;${isStandbyRooms ? "" : "opacity:0.45;pointer-events:none;"}">
+          <strong style="display:block;margin-bottom:6px;">Phòng chung khi Standby</strong>
+          <div class="grid">
+            ${this._areas
+              .map(
+                (ar) => `
+              <label class="chk"><input type="checkbox" class="kiosk-area-check" value="${escapeHtml(ar.area_id)}" ${
+                  (kc.standby_area_ids || []).includes(ar.area_id) ? "checked" : ""
+                } /> ${escapeHtml(ar.name)}</label>
+            `
+              )
+              .join("")}
+          </div>
+        </div>
+        <div class="toolbar" style="margin-top:14px;">
+          <button type="submit" class="btn btn-primary">Lưu cấu hình Kiosk</button>
+        </div>
+      </form>
     `;
   }
 
@@ -2064,6 +2182,21 @@ class HinaCompanionPanel extends HTMLElement {
 
     const formAcc = root.getElementById("form-account");
     if (formAcc) formAcc.onsubmit = (e) => this._saveAccount(e);
+
+    const formKiosk = root.getElementById("form-kiosk-config");
+    if (formKiosk) formKiosk.onsubmit = (e) => this._saveKioskConfig(e);
+
+    const kioskModeSel = root.getElementById("kiosk-standby-mode");
+    if (kioskModeSel) {
+      kioskModeSel.onchange = () => {
+        const box = root.getElementById("kiosk-standby-areas");
+        if (box) {
+          const enabled = kioskModeSel.value === "standby_rooms";
+          box.style.opacity = enabled ? "1" : "0.45";
+          box.style.pointerEvents = enabled ? "auto" : "none";
+        }
+      };
+    }
 
     const cancelEdit = root.getElementById("btn-cancel-edit");
     if (cancelEdit) {
