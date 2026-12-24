@@ -1,6 +1,6 @@
 # Hina Companion Protocol Specification
 
-- **Integration Version:** `2.11.0` (LIVE `hina_companion`) / `2.11.0-dev` (DEV `hina_companion_dev`)
+- **Integration Version:** `2.15.0` (LIVE `hina_companion`) / `2.15.0-dev` (DEV `hina_companion_dev`)
 - **Wire API Version:** `API_VERSION = 1`
 - **Push Schema Version:** `PUSH_SCHEMA_VERSION = 2`
 - **Companion SDK & Flutter Bridge Contract:** See [`hina_core/PROTOCOL.md`](../hina_core/PROTOCOL.md) (`hina_core` `2.25.0`, `SDK_VERSION_CODE = 55`)
@@ -14,8 +14,8 @@
 ### Domains
 | Variant | `DOMAIN` | Manifest Version | Sidebar Title | Panel URL Path | Purpose |
 | --- | --- | --- | --- | --- | --- |
-| **LIVE** | `hina_companion` | `2.11.0` | `Hina Companion` | `/hina-companion` | Production HACS release |
-| **DEV** | `hina_companion_dev` | `2.11.0-dev` | `Hina Companion (Dev)` | `/hina-companion-dev` | Parallel Home Assistant test installation |
+| **LIVE** | `hina_companion` | `2.15.0` | `Hina Companion` | `/hina-companion` | Production HACS release |
+| **DEV** | `hina_companion_dev` | `2.15.0-dev` | `Hina Companion (Dev)` | `/hina-companion-dev` | Parallel Home Assistant test installation |
 | **Legacy fallback** | `sora_home` | `< 2.9.0` | — | — | Optional fallback probing in legacy clients only |
 
 - **Single instance rule:** Home Assistant Config Flow allows only one entry per integration domain (`single_instance_allowed`).

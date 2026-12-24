@@ -3,7 +3,7 @@
 import re
 
 DOMAIN = "hina_companion"
-VERSION = "2.14.0"
+VERSION = "2.15.0"
 API_VERSION = 1
 
 CLOUD_SYNC_SCHEMA_VERSION = 1
