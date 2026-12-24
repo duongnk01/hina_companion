@@ -123,6 +123,7 @@ class _FakeFcmClient(FcmHttpV1Client):
         locale: str = "vi",
         apns_title: str | None = None,
         apns_body: str | None = None,
+        collapse_key: str | None = None,
     ) -> FcmSendResult:
         self.sent_messages.append(
             {
@@ -130,8 +131,10 @@ class _FakeFcmClient(FcmHttpV1Client):
                 "token": fcm_token,
                 "data": dict(data),
                 "high_priority": high_priority,
+                "ttl_seconds": ttl_seconds,
                 "platform": platform,
                 "locale": locale,
+                "collapse_key": collapse_key,
             }
         )
         return self.next_result
@@ -3300,13 +3303,13 @@ class HinaCompanionPushTests(unittest.TestCase):
             self.assertTrue(sent["high_priority"])
             self.assertEqual(sent["ttl_seconds"], 3600)
             self.assertEqual(sent["collapse_key"], PUSH_WEATHER_ADVISORY_COLLAPSE_KEY)
-            self.assertEqual(history_store.list_items(), [])
+            self.assertEqual(history_store._entries, [])
 
             # Test alert for weather_advisory must also NOT record history
             res = await engine.async_send_test_alert("weather_advisory", device_id="admin_weather")
             self.assertTrue(res["sent"])
             self.assertEqual(res["alert_group"], "assistant")
-            self.assertEqual(history_store.list_items(), [])
+            self.assertEqual(history_store._entries, [])
             engine.stop()
 
         asyncio.run(_run())
